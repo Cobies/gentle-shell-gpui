@@ -4,6 +4,7 @@
 //! conversation a session file resumes to; [`manage`] renames and guards
 //! deleting one the way Pi's `/resume` does.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub mod branch;
@@ -62,6 +63,93 @@ impl SessionSummary {
                 .to_lowercase()
                 .contains(query_lower)
     }
+}
+
+/// One agent conversation open in a tab now, for the sidebar's Sessions panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenConversation {
+    /// Its session file on disk, once it has one.
+    pub path: Option<PathBuf>,
+    pub title: String,
+    pub cwd: PathBuf,
+    /// The workspace's name.
+    pub workspace: String,
+}
+
+/// A workspace of the shown workspace-set, whose sessions the panel lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionWorkspace {
+    pub root: PathBuf,
+    pub name: String,
+}
+
+/// One row of the sidebar's Sessions panel: an active conversation or a
+/// session found on disk that no tab shows now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarSession {
+    pub path: Option<PathBuf>,
+    pub title: String,
+    pub cwd: PathBuf,
+    pub workspace: String,
+    /// Index in the `open` input for an active row; `None` for an inactive
+    /// session found on disk.
+    pub open: Option<usize>,
+    /// Last activity for an inactive session (ms since the Unix epoch).
+    pub modified_ms: Option<i64>,
+}
+
+/// Merge active conversations and discovered sessions into the sidebar's
+/// panel rows: active first in the order given, then inactive newest first,
+/// deduped by session path and scoped to `workspaces`' cwds. An active
+/// conversation without a file yet is kept (it has no path to dedupe).
+pub fn sidebar_sessions(
+    workspaces: &[SessionWorkspace],
+    open: &[OpenConversation],
+    discovered: &[SessionSummary],
+) -> Vec<SidebarSession> {
+    let mut seen_paths = HashSet::new();
+    let mut rows = Vec::new();
+    for (index, conversation) in open.iter().enumerate() {
+        if let Some(path) = &conversation.path
+            && !seen_paths.insert(path.clone())
+        {
+            continue;
+        }
+        rows.push(SidebarSession {
+            path: conversation.path.clone(),
+            title: conversation.title.clone(),
+            cwd: conversation.cwd.clone(),
+            workspace: conversation.workspace.clone(),
+            open: Some(index),
+            modified_ms: None,
+        });
+    }
+    let mut inactive: Vec<(&SessionWorkspace, &SessionSummary)> = discovered
+        .iter()
+        .filter_map(|session| {
+            let workspace = workspaces.iter().find(|w| w.root == session.cwd)?;
+            (!seen_paths.contains(&session.path)).then_some((workspace, session))
+        })
+        .collect();
+    inactive.sort_by(|(_, a), (_, b)| {
+        b.modified_ms
+            .cmp(&a.modified_ms)
+            .then_with(|| b.path.cmp(&a.path))
+    });
+    for (workspace, session) in inactive {
+        if !seen_paths.insert(session.path.clone()) {
+            continue;
+        }
+        rows.push(SidebarSession {
+            path: Some(session.path.clone()),
+            title: session.title(),
+            cwd: session.cwd.clone(),
+            workspace: workspace.name.clone(),
+            open: None,
+            modified_ms: Some(session.modified_ms),
+        });
+    }
+    rows
 }
 
 /// Stop reading a session after this many bytes; huge transcripts (inline
@@ -250,8 +338,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        SessionSummary, file_session_id, listed_matches, listed_title, parse_iso_ms, project_name,
-        relative_time, session_dir_name,
+        OpenConversation, SessionSummary, SessionWorkspace, file_session_id, listed_matches,
+        listed_title, parse_iso_ms, project_name, relative_time, session_dir_name,
     };
 
     /// A session whose only content is its first message.
@@ -406,5 +494,110 @@ mod tests {
             relative_time(now, now - 800 * 86_400_000, &spanish),
             "hace 2 años"
         );
+    }
+
+    fn summary(id: &str, cwd: &str, modified_ms: i64, title: &str) -> SessionSummary {
+        SessionSummary {
+            path: PathBuf::from(format!("/sessions/{id}.jsonl")),
+            id: id.to_string(),
+            cwd: PathBuf::from(cwd),
+            name: None,
+            first_message: Some(title.to_string()),
+            modified_ms,
+            message_count: 2,
+            truncated: false,
+            model: None,
+        }
+    }
+
+    /// T1/S2: active conversations first in the order given, inactive ones
+    /// newest first, each inactive row naming its workspace.
+    #[test]
+    fn sidebar_sessions_put_active_first_then_inactive_newest_first() {
+        let workspaces = vec![
+            SessionWorkspace {
+                root: PathBuf::from("/w/a"),
+                name: "Alpha".to_string(),
+            },
+            SessionWorkspace {
+                root: PathBuf::from("/w/b"),
+                name: "Beta".to_string(),
+            },
+        ];
+        let open = vec![
+            OpenConversation {
+                path: Some(PathBuf::from("/sessions/one.jsonl")),
+                title: "Current chat".to_string(),
+                cwd: PathBuf::from("/w/a"),
+                workspace: "Alpha".to_string(),
+            },
+            OpenConversation {
+                path: None,
+                title: "Brand new".to_string(),
+                cwd: PathBuf::from("/w/b"),
+                workspace: "Beta".to_string(),
+            },
+        ];
+        let discovered = vec![
+            summary("old", "/w/a", 1_000, "Old work"),
+            summary("new", "/w/b", 3_000, "New work"),
+            summary("mid", "/w/a", 2_000, "Middle work"),
+        ];
+        let rows = super::sidebar_sessions(&workspaces, &open, &discovered);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.title.as_str(), row.workspace.as_str(), row.open))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Current chat", "Alpha", Some(0)),
+                ("Brand new", "Beta", Some(1)),
+                ("New work", "Beta", None),
+                ("Middle work", "Alpha", None),
+                ("Old work", "Alpha", None),
+            ]
+        );
+        assert_eq!(rows[2].modified_ms, Some(3_000));
+        assert_eq!(rows[0].modified_ms, None);
+        assert_eq!(rows[2].path, Some(PathBuf::from("/sessions/new.jsonl")));
+    }
+
+    /// T1/S4: a session a tab already shows is not listed again as inactive,
+    /// duplicate paths collapse, and only cwds of the shown workspaces count.
+    #[test]
+    fn sidebar_sessions_dedupe_by_path_and_scope_to_workspace_roots() {
+        let workspaces = vec![SessionWorkspace {
+            root: PathBuf::from("/w/a"),
+            name: "Alpha".to_string(),
+        }];
+        let open = vec![
+            OpenConversation {
+                path: Some(PathBuf::from("/sessions/shared.jsonl")),
+                title: "Open copy".to_string(),
+                cwd: PathBuf::from("/w/a"),
+                workspace: "Alpha".to_string(),
+            },
+            OpenConversation {
+                path: Some(PathBuf::from("/sessions/shared.jsonl")),
+                title: "Second tab of same file".to_string(),
+                cwd: PathBuf::from("/w/a"),
+                workspace: "Alpha".to_string(),
+            },
+        ];
+        let discovered = vec![
+            summary("shared", "/w/a", 9_000, "On disk"),
+            summary("elsewhere", "/w/other", 8_000, "Another project"),
+            summary("dup", "/w/a", 2_000, "First duplicate"),
+            summary("dup", "/w/a", 2_000, "Second duplicate"),
+        ];
+        // `summary` derives the path from the id: use the same path for the
+        // duplicate pair and point the open conversation at the disk file.
+        let rows = super::sidebar_sessions(&workspaces, &open, &discovered);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.title.as_str(), row.open))
+                .collect::<Vec<_>>(),
+            vec![("Open copy", Some(0)), ("First duplicate", None)]
+        );
+        assert_eq!(rows.len(), 2, "same path once, outside cwd dropped");
     }
 }
