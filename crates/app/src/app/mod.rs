@@ -158,6 +158,7 @@ pub fn run(
         crate::features::backend::init(cx);
         crate::features::terminal::init(cx);
         workspace::last_tab::init(cx);
+        workspace::quit::init(cx);
         workspace::remote_close::init(cx);
         workspace::tab_order::init(cx);
         crate::features::diagnostics::start(cx);

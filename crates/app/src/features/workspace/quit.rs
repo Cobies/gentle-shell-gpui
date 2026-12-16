@@ -3,18 +3,55 @@
 //! for an answer, subagents, background jobs, commands running in
 //! terminals, unsaved files. An agent at work or waiting in this machine's
 //! server keeps running without the app: the question says so, and where
-//! to stop it. Otherwise the app quits at once, as before.
+//! to stop it. Otherwise the app quits at once, as before. The question
+//! offers "Don't ask again" ([`QuitAsk`], `quitAsk` in the app's
+//! `settings.json`), and Configuration can bring it back.
+
+use std::cell::Cell;
+
+use gentle_core::quit::{QuitAsk, Running};
+use gpui_kit::component::checkbox::Checkbox;
 
 use crate::features::terminal::TerminalView;
-use gentle_core::quit::Running;
 
 use super::*;
-use crate::shared::language;
+use crate::shared::{language, themes};
 
 /// The question is up: another ⌘Q doesn't stack a second one.
 struct Asking(bool);
 
 impl Global for Asking {}
+
+/// The quit-warning choice in force.
+struct Choice(QuitAsk);
+
+impl Global for Choice {}
+
+/// Read the saved choice.
+pub(crate) fn init(cx: &mut App) {
+    let saved = themes::store_path()
+        .and_then(|path| themes::read_key(&path, QuitAsk::SETTINGS_KEY))
+        .map(|value| QuitAsk::from_json(&value))
+        .unwrap_or_default();
+    cx.set_global(Choice(saved));
+}
+
+pub(crate) fn choice(cx: &App) -> QuitAsk {
+    cx.try_global::<Choice>()
+        .map_or_else(QuitAsk::default, |choice| choice.0)
+}
+
+/// Choose and save. Written at once (a click, a small file): background
+/// writes could land out of order and keep an older choice.
+pub(crate) fn set_choice(choice: QuitAsk, cx: &mut App) {
+    cx.set_global(Choice(choice));
+    let Some(path) = themes::store_path() else {
+        return;
+    };
+    if let Err(err) = themes::write_key(&path, QuitAsk::SETTINGS_KEY, choice.to_json()) {
+        eprintln!("gentle-shell-gpui: could not save whether quitting asks first: {err}");
+    }
+}
 
 impl Workspace {
     /// What quitting now would interrupt or lose, in every workspace.
@@ -79,6 +116,9 @@ impl Workspace {
     /// "Quit anyway"; when only agents in the server go on, it says so and
     /// quits on "Quit".
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !choice(cx).asks() {
+            return true;
+        }
         let running = self.running_work(cx);
         let Some(description) = running.warning() else {
             return true;
@@ -95,15 +135,32 @@ impl Workspace {
             return false;
         }
         cx.set_global(Asking(true));
+        let remember = Rc::new(Cell::new(false));
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let (tick, on_ok_remember) = (remember.clone(), remember.clone());
             alert
                 .bg(ui::popover_bg())
                 .title(language::text(cx, "workspace.quit.title"))
                 .description(description.clone())
+                .child(
+                    div().pt_2().child(
+                        Checkbox::new("quit-remember")
+                            .small()
+                            .checked(remember.get())
+                            .label(language::text(cx, "workspace.quit.remember"))
+                            .on_click(move |checked: &bool, window, _| {
+                                tick.set(*checked);
+                                window.refresh();
+                            }),
+                    ),
+                )
                 .ok_text(language::text(cx, ok))
                 .ok_variant(variant)
                 .show_cancel(true)
-                .on_ok(|_, _, cx| {
+                .on_ok(move |_, _, cx| {
+                    if on_ok_remember.get() {
+                        set_choice(QuitAsk::Never, cx);
+                    }
                     cx.quit();
                     true
                 })

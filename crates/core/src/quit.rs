@@ -105,6 +105,50 @@ fn join(items: &[String]) -> String {
     }
 }
 
+/// Whether closing the app asks first when work is running: the user's
+/// choice in Configuration, saved in the app's `settings.json`
+/// ([`Self::SETTINGS_KEY`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QuitAsk {
+    /// Warn before quitting when work would stop or go on without the app.
+    #[default]
+    Ask,
+    /// Close at once, even with work running ("Don't ask again").
+    Never,
+}
+
+impl QuitAsk {
+    /// Key of the app's `settings.json`.
+    pub const SETTINGS_KEY: &'static str = "quitAsk";
+    pub const ALL: [Self; 2] = [Self::Ask, Self::Never];
+
+    /// What the settings file calls it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Never => "never",
+        }
+    }
+
+    /// The saved value; anything unreadable asks, so a typo never suppresses
+    /// the warning.
+    pub fn from_json(value: &serde_json::Value) -> Self {
+        value
+            .as_str()
+            .and_then(|id| Self::ALL.into_iter().find(|choice| choice.id() == id))
+            .unwrap_or_default()
+    }
+
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::Value::from(self.id())
+    }
+
+    /// Whether quitting asks first.
+    pub fn asks(self) -> bool {
+        matches!(self, Self::Ask)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +228,21 @@ mod tests {
                  this computer after you quit. To stop it, close its tab."
             )
         );
+    }
+
+    #[test]
+    fn the_quit_choice_defaults_to_asking_and_round_trips() {
+        for choice in QuitAsk::ALL {
+            assert_eq!(QuitAsk::from_json(&choice.to_json()), choice);
+        }
+        for unknown in [
+            serde_json::Value::from("Never"),
+            serde_json::Value::from("always"),
+            serde_json::Value::from(true),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(QuitAsk::from_json(&unknown), QuitAsk::Ask);
+        }
+        assert!(!QuitAsk::Never.asks());
     }
 }
