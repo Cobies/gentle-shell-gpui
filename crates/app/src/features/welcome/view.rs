@@ -18,14 +18,14 @@ use crate::shared::ui::ScrollArea as _;
 /// visible above the screen; on macOS the screen fills the window under the
 /// native traffic lights.
 const TITLE_BAR: f32 = 36.;
-/// The banner is ~175 px wide per unit of scale.
-const BANNER_SCALE: f32 = 2.6;
+/// The banner is ~113 px wide per unit of scale.
+const BANNER_SCALE: f32 = 3.6;
 
 impl WelcomeView {
     fn render_banner(&self, ready: bool) -> AnyElement {
         let mut config = self.banner;
         if ready {
-            // Everything required is in place: the rose blooms green.
+            // Everything required is in place: the banner blooms green.
             config.palette = Palette::Green;
             return ui::pop_in(
                 "welcome-banner-ready",

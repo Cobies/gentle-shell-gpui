@@ -83,7 +83,7 @@ pub fn npm_name(source: &str) -> Option<&str> {
     })
 }
 
-/// `pink · rose on · text on`: a `banner.json` (or Gentle Shell's `banner`
+/// `cobies · mascot on · text on`: a `banner.json` (or Gentle Shell's `banner`
 /// store) in words, defaults where a setting is missing. The color and the two
 /// flags keep the names their own file gives them.
 pub(super) fn describe_banner(banner: &Value, cx: &App) -> String {
@@ -97,8 +97,8 @@ pub(super) fn describe_banner(banner: &Value, cx: &App) -> String {
         }
     };
     format!(
-        "{} · rose {} · text {}",
-        banner["color"].as_str().unwrap_or("pink"),
+        "{} · mascot {} · text {}",
+        banner["color"].as_str().unwrap_or("cobies"),
         on_off(&banner["showRose"]),
         on_off(&banner["showTextLogo"]),
     )

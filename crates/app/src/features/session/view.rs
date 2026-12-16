@@ -1096,8 +1096,8 @@ impl SessionView {
         let version = self.backend.version.clone().unwrap_or_default();
         let needs_sign_in =
             self.backend.is_ready() && self.models.loaded && self.models.available.is_empty();
-        // The banner is ~175px per unit of scale; shrink it to fit the pane.
-        let scale = ((self.pane_width.get() - 48.) / 175.).clamp(1.5, 4.0);
+        // The banner is ~113 px per unit of scale; shrink it to fit the pane.
+        let scale = ((self.pane_width.get() - 48.) / 113.).clamp(1.5, 4.0);
         v_flex()
             .w_full()
             .min_w_0()

@@ -394,7 +394,7 @@ fn paint(bounds: Bounds<Pixels>, t: f32, level: Level, window: &mut Window) {
         }
     }
 
-    // 5. The rose bursts out, overshooting and settling, in a soft halo,
+    // 5. The mascot bursts out, overshooting and settling, in a soft halo,
     //    then holds and fades. It is white-hot for an instant.
     let shown = if !level.rose || t < BLOOM {
         0.
@@ -406,11 +406,11 @@ fn paint(bounds: Bounds<Pixels>, t: f32, level: Level, window: &mut Window) {
         1. - ease_in_out((t - 0.88) / 0.12)
     };
     if shown > 0. {
-        let (dots, (rose_w, rose_h)) = banner::rose();
+        let (dots, (mascot_w, mascot_h)) = banner::mascot();
         let grow = ui::spring(((t - BLOOM) / 0.16).clamp(0., 1.));
         let height = w.min(h) * 0.46 * (0.35 + 0.65 * grow);
-        let dot = height / rose_h as f32;
-        let left = cx - rose_w as f32 * dot / 2.;
+        let dot = height / mascot_h as f32;
+        let left = cx - mascot_w as f32 * dot / 2.;
         let top = cy - height / 2.;
         let halo = height * 0.8;
         for ring in 0..12 {

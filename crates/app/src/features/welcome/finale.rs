@@ -1,5 +1,5 @@
 //! The entrance after Continue, in three beats: Gentle Shell's banner writes
-//! itself in again in slow motion, the rose blows pixel kisses (and a few
+//! itself in again in slow motion, the mascot blows pixel kisses (and a few
 //! hearts) that float up and pop, then "Sexyyyy" springs in letter by
 //! letter, the y's stretching one after another. The screen then dissolves
 //! into the app. Paint and layout only; it takes no input.
@@ -21,9 +21,9 @@ pub(super) const DISSOLVE: f32 = 0.86;
 /// The box the banner and the kisses share.
 const STAGE_W: f32 = 760.;
 const STAGE_H: f32 = 300.;
-const BANNER_SCALE: f32 = 2.6;
-/// The banner is ~175 px wide per unit of scale; the rose is its left part.
-const BANNER_W: f32 = 175. * BANNER_SCALE;
+const BANNER_SCALE: f32 = 3.6;
+/// The banner is ~113 px wide per unit of scale; the mascot is its left part.
+const BANNER_W: f32 = 113. * BANNER_SCALE;
 
 /// The letters written in again: when they start and how long the banner
 /// takes to bloom and write (seconds); it paces itself, so it's fed linearly.
@@ -43,7 +43,7 @@ fn ease_out(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
 }
 
-/// The kisses the rose blows: each leaves the rose, floats up swaying,
+/// The kisses the mascot blows: each leaves the mascot, floats up swaying,
 /// swells, and fades. Every fourth one is a heart.
 fn kisses() -> impl IntoElement {
     let total = FINALE.as_secs_f32();
@@ -57,8 +57,8 @@ fn kisses() -> impl IntoElement {
                     |_, _, _| {},
                     move |bounds, _, window, _| {
                         let center = bounds.center();
-                        // The rose sits at the banner's left.
-                        let rose = point(
+                        // The mascot sits at the banner's left.
+                        let mascot = point(
                             center.x - px(BANNER_W / 2. - BANNER_W * 0.15),
                             center.y - px(STAGE_H * 0.08),
                         );
@@ -75,8 +75,8 @@ fn kisses() -> impl IntoElement {
                             let sway = (age * 9. + i as f32).sin() * 10.;
                             let travel = ease_out(age);
                             let at = point(
-                                rose.x + px(drift * travel + sway),
-                                rose.y - px(rise * travel),
+                                mascot.x + px(drift * travel + sway),
+                                mascot.y - px(rise * travel),
                             );
                             // Pops in, swells a little, fades at the end.
                             let grow = ui::spring((age * 3.).min(1.));

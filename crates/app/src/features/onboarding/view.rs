@@ -12,7 +12,7 @@ use gpui_kit::*;
 use super::checks::{Tone, all_set, install_plan, is_ok, log_text, required_ok, status_text, tone};
 use super::{Mode, OnboardingEvent, OnboardingView};
 use crate::features::setup::{Check, Fix, Need, Status};
-use crate::shared::banner::pixel_rose;
+use crate::shared::banner::pixel_mascot;
 use crate::shared::language;
 use crate::shared::ui;
 use crate::shared::ui::ScrollArea as _;
@@ -44,9 +44,9 @@ impl OnboardingView {
                 "onboarding.hero.ready_line",
             ),
         };
-        let rose_size = if done { 88. } else { 56. };
-        let mark = div().flex().justify_center().child(pixel_rose(
-            rose_size,
+        let mascot_size = if done { 88. } else { 56. };
+        let mark = div().flex().justify_center().child(pixel_mascot(
+            mascot_size,
             if done { ui::success() } else { ui::petal() },
         ));
         v_flex()
@@ -56,7 +56,7 @@ impl OnboardingView {
             .pt_8()
             .pb_4()
             .child(if done {
-                // A new id when the state flips, so the rose blooms again.
+                // A new id when the state flips, so the mascot blooms again.
                 ui::pop_in("onboarding-rose-done", mark).into_any_element()
             } else {
                 ui::pop_in("onboarding-rose", mark).into_any_element()
