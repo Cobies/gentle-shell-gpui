@@ -47,6 +47,15 @@ mod summary;
 mod tests;
 mod view;
 
+/// Sessions recorded for any of `roots`' folders, newest first. Blocking:
+/// call off the UI thread. Shares the summaries cache with the browser.
+pub(crate) fn list_sessions_for_roots(agent_home: &Path, roots: &[PathBuf]) -> Vec<SessionSummary> {
+    roots
+        .iter()
+        .flat_map(|root| discovery::list_sessions(agent_home, root, Scope::Project))
+        .collect()
+}
+
 /// What the session file at `path` is called, read from the file alone:
 /// its name, else its first prompt. `None` when it has neither or can't be
 /// read.

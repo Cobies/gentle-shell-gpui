@@ -365,6 +365,10 @@ A popover with a simple choice is driven from the keyboard through `ui::PopoverK
 
 Presentation utilities in the same module: `split_path` (prefix `~/a/b/` and leaf, to show the prefix dimmed), `tail` (last N lines and how many were hidden) and `format_duration`.
 
+### Sidebar Sessions panel
+
+The expanded vertical navigator opens with a `Sessions` panel above `Workspaces` (`features/workspace/sidebar_sessions.rs`, drawn from `render_accordion_sidebar`). Its header uses `ui::section_label` (`sessions.title`) with a ghost `xsmall` `+ new` action, a ghost `xsmall` refresh icon with a tooltip, and a `See all` row that opens the existing Sessions overlay. Rows are two-line 34 px rows: an active conversation carries an `accent` 6 px dot and opens its tab/pane (switching workspace first when needed); an already-created conversation no tab shows carries a `faint` `Clock` glyph, its title, workspace name and `relative_time` metadata, an `ArrowRight`, and resumes in a new agent tab without replacing the current tab's session. Rows are `rounded_md`, hold `raised` while selected and take `surface_hover` on hover; titles use `fg`/`muted` and metadata `faint` (no one-off colors or borders). Active rows come first in sidebar/tab order, then inactive conversations newest first, deduped by session path and scoped to the active workspace-set's folders. Disk discovery runs off the UI thread and refreshes on first show, workspace-set switch, open-tab changes and the refresh button, never by polling. The named workspace-set selector (`Session: default`) sits at the bottom of the list instead of above `Workspaces`; the compact rail keeps its session button. Interactive rows and actions carry stable debug selectors (`sidebar-sessions`, `sidebar-sessions-new`, `sidebar-sessions-refresh`, `sidebar-sessions-all`, `sidebar-session-active-*`, `sidebar-session-inactive-*`). The header rows fit the 200 px sidebar minimum at 80–150 % interface size and the navigator's existing scroll area contains the list.
+
 ## Motion
 
 | Function | Duration | Curve | Effect | Typical use |

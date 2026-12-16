@@ -308,6 +308,11 @@ impl Render for Workspace {
         }
         let plan = self.responsive_plan(window_px_at_100, scale, now, cx);
         let geometry = plan.layout;
+        // First show, a workspace-set switch or changed open tabs: the
+        // Sessions panel reads disk off the UI thread (no polling).
+        if vertical_tabs && geometry.tabs.0 > 0. && !geometry.compact {
+            self.sync_sidebar_sessions(cx);
+        }
         let (tabs_width, tabs_gap) = geometry.tabs;
         let (files_width, files_gap) = geometry.files;
         let right_overlay =

@@ -1015,20 +1015,25 @@ impl Workspace {
                         .filter(|tab| tab.read(cx).cwd() == cwd)
                     {
                         Some(tab) => tab.update(cx, |s, cx| s.open_session(path, cx)),
-                        None => this.open_tab(
-                            PaneKind::Agent,
-                            cwd.clone(),
-                            None,
-                            Some(path),
-                            window,
-                            cx,
-                        ),
+                        None => this.open_conversation_in_new_tab(path, cwd.clone(), window, cx),
                     }
                 }
                 SessionsEvent::Renamed { files, name } => this.show_renamed(files, name, cx),
             },
         );
         self.show_overlay(Overlay::Sessions(view), subscription, window, cx);
+    }
+
+    /// Resume conversation `path` in a new agent tab rooted at `cwd`,
+    /// leaving the shown tab's session alone (parallel conversations).
+    pub(super) fn open_conversation_in_new_tab(
+        &mut self,
+        path: PathBuf,
+        cwd: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab(PaneKind::Agent, cwd, None, Some(path), window, cx);
     }
 
     /// Every conversation a tab of this window shows, in every workspace:

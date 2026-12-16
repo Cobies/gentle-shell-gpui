@@ -29,7 +29,7 @@ impl Workspace {
             .gap_px();
         list = self
             .tab_list_keys(list, cx)
-            .child(self.session_selector(cx))
+            .child(self.sessions_panel(cx))
             .child(self.workspace_section(cx));
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let detached = self.detached_sessions(cx);
@@ -129,7 +129,11 @@ impl Workspace {
                 0.,
             ));
         }
-        list = list.children(elsewhere).children(bots).children(machines);
+        list = list
+            .children(elsewhere)
+            .children(bots)
+            .children(machines)
+            .child(self.session_selector(cx));
         v_flex()
             .size_full()
             .pt_2()

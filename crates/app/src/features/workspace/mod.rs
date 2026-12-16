@@ -71,6 +71,7 @@ mod right_sidebar;
 mod session_ui;
 mod shell_watch;
 mod sidebar_motion;
+mod sidebar_sessions;
 pub mod sidebars;
 mod spaces;
 mod stages;
@@ -652,6 +653,8 @@ pub struct Workspace {
     workspace_rename: Option<WorkspaceRename>,
     tab_selection: Option<TabSelection>,
     tab_search: Entity<InputState>,
+    /// The Sessions panel's discovered sessions and refresh key.
+    sidebar_sessions: sidebar_sessions::State,
     save_task: Option<Task<()>>,
     /// Re-reads every pane's title and busy state once a second (non-agent
     /// views can't be observed through `AnyView`), redrawing only on change.
@@ -921,6 +924,7 @@ impl Workspace {
             workspace_rename: None,
             tab_selection: None,
             tab_search,
+            sidebar_sessions: Default::default(),
             save_task: None,
             notices: cx.new(|_| Notices::default()),
             renaming: None,

@@ -107,9 +107,11 @@ impl Workspace {
     }
 
     /// A direct workspace creation action, next to the list it affects.
-    pub(super) fn workspace_section(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn workspace_section(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let workspace = cx.weak_entity();
         h_flex()
+            .id("sidebar-workspaces")
+            .debug_selector(|| "sidebar-workspaces".into())
             .px_2()
             .pt_2()
             .pb_1()
@@ -141,7 +143,7 @@ impl Workspace {
     }
 
     /// The row a search with no match leaves, at `indent`.
-    pub(super) fn quiet_row(text: String, indent: f32) -> Div {
+    pub(in super::super) fn quiet_row(text: String, indent: f32) -> Div {
         div()
             .flex_none()
             .h(rems(ROW / 16.))
