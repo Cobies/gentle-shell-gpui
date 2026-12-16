@@ -431,12 +431,15 @@ impl DiagramView {
         }
         Some(
             ui::island(cx)
+                .debug_selector(|| "genui-details".into())
                 .absolute()
                 .top_2()
                 .right_2()
                 .w(rems(260. / 16.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
+                // The wheel over the island is the canvas': zoom, pan, or
+                // the conversation's.
+                .on_scroll(cx.listener(Self::scrolled))
                 .child(panel.child(actions))
                 .into_any_element(),
         )

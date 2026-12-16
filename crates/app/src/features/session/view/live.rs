@@ -70,6 +70,10 @@ pub(in crate::features::session) struct Live {
     pub(super) rail_content: Option<f32>,
     /// Scrolled just now: the rail shows its thumb.
     pub(super) rail_scrolling: bool,
+    /// When the last scroll came: the thumb hides a moment later.
+    pub(super) rail_scroll_at: Option<Instant>,
+    /// The timer watching `rail_scroll_at` is running.
+    pub(super) rail_watch: bool,
     /// Hides the thumb a moment after the last scroll.
     pub(super) rail_hide: Option<Task<()>>,
     /// The thumb is being dragged.

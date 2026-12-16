@@ -463,6 +463,21 @@ fn zoom_buttons_ease_and_secondary_scroll_zooms_at_the_pointer(cx: &mut TestAppC
     let after = world(&h, cx);
     assert!((after.x - before.x).abs() < 0.5 && (after.y - before.y).abs() < 0.5);
 
+    // Zooming out by the same scroll undoes zooming in.
+    h.with(cx, |window, cx| {
+        window.dispatch_event(
+            ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                modifiers: Modifiers::secondary_key(cx),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    assert!((h.read(cx, |v| v.viewport.zoom) - zoom).abs() < 1e-4);
+
     // In the conversation a plain wheel is the conversation's.
     let pan = h.read(cx, |v| v.viewport.pan);
     h.with(cx, |window, cx| {
@@ -482,6 +497,68 @@ fn zoom_buttons_ease_and_secondary_scroll_zooms_at_the_pointer(cx: &mut TestAppC
     h.button(cx, "genui-fit");
     h.settle(cx);
     assert!(!h.read(cx, |v| v.viewport.touched));
+}
+
+#[gpui::test]
+fn keyboard_zooms_fits_resets_and_pans(cx: &mut TestAppContext) {
+    let h = open(cx);
+    // A click on the background gives the canvas the keyboard.
+    let empty = h.empty(cx);
+    h.click(cx, empty, 1, Modifiers::none());
+    let zoom = h.read(cx, |v| v.viewport.zoom);
+    h.press(cx, "=");
+    h.settle(cx);
+    assert!((h.read(cx, |v| v.viewport.zoom) - zoom * 1.25).abs() < 1e-4);
+    h.press(cx, "-");
+    h.settle(cx);
+    assert!((h.read(cx, |v| v.viewport.zoom) - zoom).abs() < 1e-4);
+
+    // Arrows pan the view without touching the zoom: left moves the view
+    // 60 px right, up 60 px down.
+    let pan = h.read(cx, |v| v.viewport.pan);
+    h.press(cx, "left");
+    h.press(cx, "up");
+    let after = h.read(cx, |v| v.viewport.pan);
+    assert_eq!((after.x - pan.x, after.y - pan.y), (60., 60.));
+    assert!((h.read(cx, |v| v.viewport.zoom) - zoom).abs() < 1e-4);
+
+    // ⇧0 back to 100 %, ⇧1 fits the whole diagram.
+    h.press(cx, "shift-0");
+    h.settle(cx);
+    assert!((h.read(cx, |v| v.viewport.zoom) - 1.).abs() < 1e-4);
+    h.press(cx, "shift-1");
+    h.settle(cx);
+    assert!(!h.read(cx, |v| v.viewport.touched));
+
+    // The percent pill resets to 100 % with a click.
+    h.button(cx, "genui-zoom-reset");
+    h.settle(cx);
+    assert!((h.read(cx, |v| v.viewport.zoom) - 1.).abs() < 1e-4);
+}
+
+#[gpui::test]
+fn wheel_over_the_minimap_and_the_details_zooms_the_diagram(cx: &mut TestAppContext) {
+    let h = open(cx);
+    h.click_node(cx, "api", 1);
+    for selector in ["genui-minimap", "genui-details"] {
+        let bounds = h
+            .find(cx, selector)
+            .unwrap_or_else(|| panic!("no {selector}"));
+        let before = h.read(cx, |v| v.viewport.zoom);
+        h.with(cx, |window, cx| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position: bounds.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(60.))),
+                    modifiers: Modifiers::secondary_key(cx),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        });
+        assert!(h.read(cx, |v| v.viewport.zoom) > before, "{selector}");
+    }
 }
 
 #[gpui::test]

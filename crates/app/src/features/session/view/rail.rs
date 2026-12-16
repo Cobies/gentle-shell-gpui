@@ -94,16 +94,38 @@ impl SessionView {
     }
 
     /// A wheel or trackpad scroll: it takes over from a glide, and the thumb
-    /// shows until shortly after the last one.
+    /// shows until shortly after the last one. One timer watches the
+    /// deadline; a scroll only moves it instead of starting another task.
     pub(super) fn on_user_scroll(&mut self, cx: &mut Context<Self>) {
         self.live.glide = None;
         self.live.rail_scrolling = true;
+        self.live.rail_scroll_at = Some(Instant::now());
+        if self.live.rail_watch {
+            return;
+        }
+        self.live.rail_watch = true;
         self.live.rail_hide = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(THUMB_LINGER).await;
-            let _ = this.update(cx, |this, cx| {
-                this.live.rail_scrolling = false;
-                cx.notify();
-            });
+            loop {
+                let left = match this.update(cx, |this, _| {
+                    // `on_user_scroll` sets the timestamp before starting the
+                    // watcher; a missing one reads as due, hiding the thumb.
+                    this.live.rail_scroll_at.map_or(Duration::ZERO, |at| {
+                        THUMB_LINGER.saturating_sub(at.elapsed())
+                    })
+                }) {
+                    Ok(left) => left,
+                    Err(_) => return,
+                };
+                if left.is_zero() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.live.rail_scrolling = false;
+                        this.live.rail_watch = false;
+                        cx.notify();
+                    });
+                    return;
+                }
+                cx.background_executor().timer(left).await;
+            }
         }));
     }
 
@@ -193,6 +215,7 @@ impl SessionView {
     fn start_rail_drag(&mut self, mouse_y: f32, thumb_top: f32, cx: &mut Context<Self>) {
         self.live.glide = None;
         self.live.rail_hide = None;
+        self.live.rail_watch = false;
         self.live.rail_scrolling = true;
         self.live.rail_drag = Some(RailDrag { mouse_y, thumb_top });
         cx.notify();

@@ -233,3 +233,40 @@ fn timeline_move_resize_and_link_tasks(cx: &mut TestAppContext) {
         ])
     );
 }
+
+#[gpui::test]
+fn sequence_alt_arrows_still_move_the_selection(cx: &mut TestAppContext) {
+    let (host, cx) = canvas(
+        cx,
+        "sequence",
+        json!({
+            "participants": [
+                {"id": "user", "label": "User", "kind": "actor"},
+                {"id": "api", "label": "API"}
+            ],
+            "messages": [
+                {"from": "user", "to": "api", "label": "first"},
+                {"from": "api", "to": "user", "label": "second"}
+            ]
+        }),
+    );
+    click(cx, "genui-seq-message-m1");
+    cx.simulate_keystrokes("alt-down");
+    cx.run_until_parked();
+    assert_eq!(pending(&host, cx), 1, "alt-down reorders the selection");
+}
+
+#[gpui::test]
+fn timeline_alt_arrows_still_shift_the_selection(cx: &mut TestAppContext) {
+    let (host, cx) = canvas(
+        cx,
+        "timeline",
+        json!({"tasks": [
+            {"id": "design", "label": "Design", "start": "2026-03-02", "end": "2026-03-06"}
+        ]}),
+    );
+    click(cx, "genui-tl-bar-design");
+    cx.simulate_keystrokes("alt-right");
+    cx.run_until_parked();
+    assert_eq!(pending(&host, cx), 1, "alt-right shifts the selection");
+}

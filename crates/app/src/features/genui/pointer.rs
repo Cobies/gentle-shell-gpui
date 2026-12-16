@@ -16,8 +16,51 @@ use super::paint::minimap_fit;
 const CLICK_SLOP: f32 = 3.;
 /// How close (px) a click must be to an edge to pick it.
 const EDGE_PICK: f32 = 6.;
-/// Zoom buttons' step.
+/// Zoom buttons' and keys' step.
 pub(super) const ZOOM_STEP: f32 = 1.25;
+/// Wheel zoom: px of scroll per e-fold of zoom. Exponential in the
+/// distance, so a wheel notch and a trackpad swipe follow the same rule
+/// and zooming in then out lands where it started.
+pub(super) const WHEEL_ZOOM: f32 = 200.;
+/// An arrow key pans the view this far (px); shift, three times as far.
+const PAN_STEP: f32 = 60.;
+
+/// What the whiteboard's navigation keys ask of a view.
+pub(super) enum NavKey {
+    /// Zoom by a factor around the center.
+    Zoom(f32),
+    /// Fit the whole view.
+    Fit,
+    /// Back to 100 %.
+    Reset,
+    /// Pan by (dx, dy) px.
+    Pan(f32, f32),
+}
+
+/// The whiteboard's navigation keys: + and − zoom, ⇧1 fits, ⇧0 returns to
+/// 100 %, arrows pan (three times as far with shift). Any other key, or one
+/// holding a command modifier, is `None`.
+pub(super) fn nav_key(keystroke: &Keystroke, cx: &App) -> Option<NavKey> {
+    let command = keystroke.modifiers.secondary(cx);
+    let shift = keystroke.modifiers.shift;
+    match keystroke.key.as_str() {
+        "=" | "+" if !command && !keystroke.modifiers.alt => Some(NavKey::Zoom(ZOOM_STEP)),
+        "-" if !command && !keystroke.modifiers.alt => Some(NavKey::Zoom(1. / ZOOM_STEP)),
+        "1" if shift && !command => Some(NavKey::Fit),
+        "0" if shift && !command => Some(NavKey::Reset),
+        "left" | "right" | "up" | "down" if !command && !keystroke.modifiers.alt => {
+            let step = if shift { PAN_STEP * 3. } else { PAN_STEP };
+            let (dx, dy) = match keystroke.key.as_str() {
+                "left" => (step, 0.),
+                "right" => (-step, 0.),
+                "up" => (0., step),
+                _ => (0., -step),
+            };
+            Some(NavKey::Pan(dx, dy))
+        }
+        _ => None,
+    }
+}
 
 impl DiagramView {
     /// Pixels per diagram unit: the zoom times the interface size.
@@ -178,6 +221,29 @@ impl DiagramView {
         let pan = point(anchor.x - world.x * s, anchor.y - world.y * s);
         self.viewport.touched = true;
         self.ease_view_to((pan, zoom), cx);
+    }
+
+    /// Where the view is heading: a running tween's target, else now.
+    pub(super) fn zoom_shown(&self) -> f32 {
+        self.view_tween
+            .as_ref()
+            .map_or(self.viewport.zoom, |tween| tween.target().1)
+    }
+
+    /// Back to 100 % around the canvas' center (⇧0, the percent pill).
+    pub(super) fn reset_zoom(&mut self, rem: Pixels, cx: &App) {
+        let zoom = self.zoom_shown();
+        if zoom > 0. {
+            self.zoom_center(1. / zoom, rem, cx);
+        }
+    }
+
+    /// An arrow key: the view moves `dx`, `dy` px.
+    fn pan_by(&mut self, dx: f32, dy: f32) {
+        self.view_tween = None;
+        self.viewport.pan.x += dx;
+        self.viewport.pan.y += dy;
+        self.viewport.touched = true;
     }
 
     /// Center the canvas on the minimap point under `position` (window px).
@@ -529,8 +595,9 @@ impl DiagramView {
         let rem = window.rem_size();
         let delta = event.delta.pixel_delta(rem);
         if event.modifiers.secondary(cx) {
-            // ⌘ / Ctrl + wheel zooms around the pointer.
-            let factor = (1. + f32::from(delta.y) / 300.).clamp(0.5, 2.);
+            // ⌘ / Ctrl + wheel zooms around the pointer: exponential in the
+            // scroll distance, mirroring zooming in and out.
+            let factor = (f32::from(delta.y) / WHEEL_ZOOM).exp();
             self.zoom_at(factor, self.local(event.position), rem);
         } else if self.expanded {
             self.view_tween = None;
@@ -566,13 +633,23 @@ impl DiagramView {
         let keystroke = &event.keystroke;
         let command = keystroke.modifiers.secondary(cx);
         let shift = keystroke.modifiers.shift;
+        // Escape closes a rename; keys typed into the rename, note or
+        // details fields are theirs.
+        if keystroke.key == "escape" && self.rename.is_some() {
+            self.finish_rename(false, cx);
+            window.focus(&self.focus, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.rename.is_some() || self.typing(window, cx) {
+            return;
+        }
+        if self.nav_key(keystroke, window, cx) {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         match keystroke.key.as_str() {
-            "escape" if self.rename.is_some() => {
-                self.finish_rename(false, cx);
-                window.focus(&self.focus, cx);
-            }
-            // Keys typed into the rename, note or details fields are theirs.
-            _ if self.rename.is_some() || self.typing(window, cx) => return,
             "backspace" | "delete" if self.selection.is_some() => self.delete_selection(cx),
             "z" if command && !shift => self.undo(cx),
             "z" if command && shift => self.redo(cx),
@@ -599,7 +676,27 @@ impl DiagramView {
             "escape" if self.expanded => cx.emit(DiagramEvent::Collapse),
             _ => return,
         }
+        cx.notify();
         cx.stop_propagation();
+    }
+
+    /// The whiteboard's navigation keys, applied to this viewport. Whether
+    /// the key was one of them.
+    fn nav_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let rem = window.rem_size();
+        match nav_key(keystroke, cx) {
+            Some(NavKey::Zoom(factor)) => self.zoom_center(factor, rem, cx),
+            Some(NavKey::Fit) => self.fit_animated(rem, cx),
+            Some(NavKey::Reset) => self.reset_zoom(rem, cx),
+            Some(NavKey::Pan(dx, dy)) => self.pan_by(dx, dy),
+            None => return false,
+        }
+        true
     }
 
     /// Whether the note or a details field has the keyboard.

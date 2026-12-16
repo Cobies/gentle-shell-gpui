@@ -743,6 +743,10 @@ impl PanelView {
         if self.typing(window, cx) {
             return;
         }
+        if self.canvas_key(keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         match keystroke.key.as_str() {
             "z" if keystroke.modifiers.secondary(cx) && !keystroke.modifiers.shift => self.undo(cx),
             "escape" if self.expanded => cx.emit(DiagramEvent::Collapse),

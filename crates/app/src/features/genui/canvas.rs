@@ -1,8 +1,10 @@
 //! The canvas the diagram-like panel kinds share (sequence, erd, state,
 //! timeline), in the diagram card's React Flow look: the dotted grid,
-//! pan (drag the background, scroll when expanded), zoom (⌘/Ctrl-scroll,
-//! pinch, the controls), fit, the minimap, the details island, and a
-//! floating text field for renames. Each kind paints its lines as
+//! pan (drag the background, scroll when expanded, arrow keys), zoom
+//! (⌘/Ctrl-scroll, pinch, the controls, + and − keys), fit (⇧1, and
+//! ⌘/Ctrl-0 for the kinds' selection), back to 100 % (⇧0, the percent
+//! pill), the minimap, the details island, and a floating text field for
+//! renames. Each kind paints its lines as
 //! [`Shape`]s and puts its cards on top as elements.
 
 use crate::shared::button::ActionButton;
@@ -21,7 +23,7 @@ use super::look;
 use super::motion::{self, ViewTween};
 use super::paint::{self, MiniMap, minimap_fit};
 use super::panel::{Body, PanelView};
-use super::pointer::ZOOM_STEP;
+use super::pointer::{NavKey, WHEEL_ZOOM, ZOOM_STEP, nav_key};
 use crate::shared::{backdrop, language, ui};
 
 /// The canvas' height in the conversation card (px at 100 %): with the
@@ -213,6 +215,32 @@ impl Canvas {
             (point(anchor.x - world.x * s, anchor.y - world.y * s), zoom),
             cx,
         );
+    }
+
+    /// Back to 100 % around the canvas' center (⇧0, the percent pill).
+    pub fn reset_zoom(&mut self, rem: Pixels, cx: &App) {
+        let zoom = self
+            .tween
+            .as_ref()
+            .map_or(self.zoom, |tween| tween.target().1);
+        if zoom > 0. {
+            self.zoom_center(1. / zoom, rem, cx);
+        }
+    }
+
+    /// Where the view is heading: a running tween's target, else now.
+    pub fn zoom_shown(&self) -> f32 {
+        self.tween
+            .as_ref()
+            .map_or(self.zoom, |tween| tween.target().1)
+    }
+
+    /// An arrow key: the view moves `dx`, `dy` px.
+    pub fn pan_by(&mut self, dx: f32, dy: f32) {
+        self.tween = None;
+        self.pan.x += dx;
+        self.pan.y += dy;
+        self.touched = true;
     }
 
     /// Zoom by `factor` keeping the point under `position` still.
@@ -654,6 +682,7 @@ impl PanelView {
         let zoom_in = language::text(cx, "genui.canvas.zoom_in");
         let zoom_out = language::text(cx, "genui.canvas.zoom_out");
         let fit = language::text(cx, "genui.canvas.fit");
+        let percent = (self.canvas().map_or(1., Canvas::zoom_shown) * 100.).round() as i32;
         v_flex()
             .absolute()
             .left_2()
@@ -667,17 +696,6 @@ impl PanelView {
             .shadow_sm()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                control("genui-canvas-zoom-in", IconName::ZoomIn, zoom_in).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        let rem = window.rem_size();
-                        if let Some(c) = this.canvas_mut() {
-                            c.zoom_center(ZOOM_STEP, rem, cx);
-                        }
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
                 control("genui-canvas-zoom-out", IconName::ZoomOut, zoom_out).on_click(
                     cx.listener(|this, _, window, cx| {
                         let rem = window.rem_size();
@@ -687,6 +705,47 @@ impl PanelView {
                         cx.notify();
                     }),
                 ),
+            )
+            .child(
+                div()
+                    .id("genui-canvas-zoom-reset")
+                    .debug_selector(|| "genui-canvas-zoom-reset".into())
+                    .w(rems(40. / 16.))
+                    .h(rems(22. / 16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(language::text(
+                            cx,
+                            "genui.canvas.zoom_reset",
+                        ))
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let rem = window.rem_size();
+                        if let Some(c) = this.canvas_mut() {
+                            c.reset_zoom(rem, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(format!("{percent}%")),
+            )
+            .child(
+                control("genui-canvas-zoom-in", IconName::ZoomIn, zoom_in).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        let rem = window.rem_size();
+                        if let Some(c) = this.canvas_mut() {
+                            c.zoom_center(ZOOM_STEP, rem, cx);
+                        }
+                        cx.notify();
+                    },
+                )),
             )
             .child(
                 control("genui-canvas-fit", IconName::Scan, fit).on_click(cx.listener(
@@ -720,6 +779,7 @@ impl PanelView {
         let cell = c.minimap.clone();
         div()
             .id("genui-canvas-minimap")
+            .debug_selector(|| "genui-canvas-minimap".into())
             .absolute()
             .right_2()
             .bottom_2()
@@ -744,7 +804,9 @@ impl PanelView {
                     cx.notify();
                 }),
             )
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            // The wheel over the minimap is the canvas': zoom, pan, or the
+            // conversation's.
+            .on_scroll(cx.listener(Self::canvas_scroll))
             .child(
                 canvas(
                     move |bounds, _, _| cell.set(bounds),
@@ -827,7 +889,7 @@ impl PanelView {
         let zoom = event.modifiers.secondary(cx);
         let Some(c) = self.canvas_mut() else { return };
         if zoom {
-            let factor = (1. + f32::from(delta.y) / 300.).clamp(0.5, 2.);
+            let factor = (f32::from(delta.y) / WHEEL_ZOOM).exp();
             c.zoom_at(factor, event.position, rem);
         } else if expanded {
             c.tween = None;
@@ -910,8 +972,9 @@ impl PanelView {
         }
     }
 
-    /// Keys the canvas kinds share: Escape closes a rename or clears the
-    /// selection; ⌘/Ctrl-0 fits. Whether it was handled.
+    /// Keys the canvas kinds share: the whiteboard's navigation keys (zoom,
+    /// fit, 100 %, pan), Escape closing a rename, and ⌘/Ctrl-0 fitting the
+    /// whole view. Whether it was handled.
     pub(super) fn canvas_key(
         &mut self,
         keystroke: &Keystroke,
@@ -919,22 +982,32 @@ impl PanelView {
         cx: &mut Context<Self>,
     ) -> bool {
         let editing = self.canvas().is_some_and(|c| c.edit.is_some());
-        match keystroke.key.as_str() {
-            "escape" if editing => {
-                self.finish_canvas_edit(false, cx);
-                window.focus(&self.focus, cx);
-                true
-            }
-            "0" if keystroke.modifiers.secondary(cx) && !self.typing(window, cx) => {
-                let rem = window.rem_size();
-                if let Some(c) = self.canvas_mut() {
-                    c.fit_animated(rem, cx);
-                }
-                cx.notify();
-                true
-            }
-            _ => false,
+        if keystroke.key == "escape" && editing {
+            self.finish_canvas_edit(false, cx);
+            window.focus(&self.focus, cx);
+            return true;
         }
+        if self.typing(window, cx) {
+            return false;
+        }
+        let rem = window.rem_size();
+        let Some(c) = self.canvas_mut() else {
+            return false;
+        };
+        if keystroke.key == "0" && keystroke.modifiers.secondary(cx) {
+            c.fit_animated(rem, cx);
+            cx.notify();
+            return true;
+        }
+        match nav_key(keystroke, cx) {
+            Some(NavKey::Zoom(factor)) => c.zoom_center(factor, rem, cx),
+            Some(NavKey::Fit) => c.fit_animated(rem, cx),
+            Some(NavKey::Reset) => c.reset_zoom(rem, cx),
+            Some(NavKey::Pan(dx, dy)) => c.pan_by(dx, dy),
+            None => return false,
+        }
+        cx.notify();
+        true
     }
 }
 

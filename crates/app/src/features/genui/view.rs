@@ -868,7 +868,8 @@ impl DiagramView {
         card.into_any_element()
     }
 
-    /// React Flow's controls: zoom, fit and lock, floating bottom-left.
+    /// React Flow's controls: zoom (with the percent pill that resets to
+    /// 100 %), fit and lock, floating bottom-left.
     fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let control = |id: &'static str, icon: IconName, tip: String| {
             ActionButton::new(id)
@@ -879,6 +880,7 @@ impl DiagramView {
                 .icon(Icon::new(icon))
                 .tooltip(tip)
         };
+        let percent = (self.zoom_shown() * 100.).round() as i32;
         v_flex()
             .absolute()
             .left_2()
@@ -893,23 +895,50 @@ impl DiagramView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 control(
-                    "genui-zoom-in",
-                    IconName::ZoomIn,
-                    language::text(cx, "genui.diagram.zoom_in"),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.zoom_center(ZOOM_STEP, window.rem_size(), cx);
-                    cx.notify();
-                })),
-            )
-            .child(
-                control(
                     "genui-zoom-out",
                     IconName::ZoomOut,
                     language::text(cx, "genui.diagram.zoom_out"),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.zoom_center(1. / ZOOM_STEP, window.rem_size(), cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                div()
+                    .id("genui-zoom-reset")
+                    .debug_selector(|| "genui-zoom-reset".into())
+                    .w(rems(40. / 16.))
+                    .h(rems(22. / 16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(language::text(
+                            cx,
+                            "genui.diagram.zoom_reset",
+                        ))
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.reset_zoom(window.rem_size(), cx);
+                        cx.notify();
+                    }))
+                    .child(format!("{percent}%")),
+            )
+            .child(
+                control(
+                    "genui-zoom-in",
+                    IconName::ZoomIn,
+                    language::text(cx, "genui.diagram.zoom_in"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.zoom_center(ZOOM_STEP, window.rem_size(), cx);
                     cx.notify();
                 })),
             )
@@ -969,6 +998,7 @@ impl DiagramView {
         Some(
             div()
                 .id("genui-minimap")
+                .debug_selector(|| "genui-minimap".into())
                 .absolute()
                 .right_2()
                 .bottom_2()
@@ -987,7 +1017,9 @@ impl DiagramView {
                         this.press_minimap(event, window, cx)
                     }),
                 )
-                .on_scroll(|_, _, cx| cx.stop_propagation())
+                // The wheel over the minimap is the canvas': zoom, pan, or
+                // the conversation's.
+                .on_scroll(cx.listener(Self::scrolled))
                 .child(
                     canvas(
                         move |bounds, _, _| cell.set(bounds),
