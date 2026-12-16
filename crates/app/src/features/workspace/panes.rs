@@ -65,9 +65,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A tab lives in a workspace: with none open yet, the pane's folder
-        // becomes the first one, as if chosen in the explorer.
-        if self.spaces.is_empty() {
+        // A tab lives in a workspace: with none in the active session yet,
+        // the pane's folder becomes the first one, as if chosen in the explorer.
+        if self.visible_space_indexes().is_empty() {
             let folder = self
                 .panes
                 .get(&pane)
@@ -1159,6 +1159,9 @@ impl Workspace {
         let Some((space, tab)) = self.pane_location(pane) else {
             return;
         };
+        if !self.in_active_session(space) {
+            return;
+        }
         if space != self.current {
             self.spaces[space].active = tab;
             self.switch_workspace(space, window, cx);
@@ -1603,7 +1606,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if to == self.current || to >= self.spaces.len() {
+        if to == self.current || !self.in_active_session(to) {
             return;
         }
         let Some(tab) = self

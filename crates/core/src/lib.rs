@@ -85,4 +85,5 @@ pub mod voice;
 pub mod web;
 pub mod web_browsers;
 pub mod workspace_commands;
+pub mod workspace_sessions;
 pub mod workspaces;

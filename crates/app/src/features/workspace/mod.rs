@@ -26,7 +26,8 @@ use crate::features::memory::{MemoryEvent, MemoryView};
 use crate::features::notices::{self, Notices};
 use crate::features::onboarding::{OnboardingEvent, OnboardingView, Probe};
 use crate::features::palette::{
-    Activity, Category, PaletteAction, PaletteEvent, PaletteInput, PaletteView, WorkspaceRow,
+    Activity, Category, PaletteAction, PaletteEvent, PaletteInput, PaletteView, SessionRow,
+    WorkspaceRow,
 };
 use crate::features::profiles::{ModelChoice, ProfilesEvent, ProfilesView};
 use crate::features::providers::{ProvidersEvent, ProvidersView};
@@ -67,6 +68,7 @@ pub(crate) mod remote_close;
 mod render;
 mod responsive;
 mod right_sidebar;
+mod session_ui;
 mod shell_watch;
 mod sidebar_motion;
 pub mod sidebars;
@@ -83,6 +85,7 @@ pub(crate) use view::tests::isolated as isolate_test_homes;
 pub(crate) use view::tests::{isolated_with_shell, settings_capture_window};
 
 use menu::{OpenMenu, WorkspaceRename};
+use spaces::restore_sessions;
 
 use leader::LeaderSelection;
 
@@ -437,6 +440,8 @@ impl Tab {
 struct Space {
     name: String,
     root: PathBuf,
+    /// The named session this workspace belongs to.
+    session: String,
     last_active: u64,
     tabs: Vec<Tab>,
     active: usize,
@@ -455,6 +460,7 @@ impl Space {
         Self {
             name,
             root,
+            session: gentle_core::workspace_sessions::DEFAULT_SESSION.to_string(),
             last_active: workspaces::now(),
             tabs: Vec::new(),
             active: 0,
@@ -463,6 +469,14 @@ impl Space {
             sidebar_expanded: true,
             project_group: None,
         }
+    }
+
+    /// Whether this workspace belongs to `session`, whose label is compared
+    /// case-insensitively after trimming as a blank label is `default`.
+    fn in_session(&self, session: &str) -> bool {
+        use gentle_core::workspace_sessions::label_or_default;
+        label_or_default(Some(self.session.as_str()))
+            .eq_ignore_ascii_case(label_or_default(Some(session)))
     }
 }
 
@@ -582,6 +596,12 @@ impl Render for Invisible {
 
 pub struct Workspace {
     spaces: Vec<Space>,
+    /// The named sessions, in display order; every workspace belongs to one.
+    sessions: Vec<String>,
+    /// The session whose workspaces the window shows.
+    current_session: String,
+    /// Global index into `spaces`, or `spaces.len()` when the active session
+    /// has no workspaces.
     current: usize,
     panes: HashMap<PaneId, Pane>,
     next_id: usize,
@@ -750,9 +770,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let saved = workspaces::load();
+        let mut saved = workspaces::load();
         let layout_profiles = LayoutProfiles::from_saved(&saved);
         let presentation = layout_profiles.current().clone();
+        let (sessions, current_session, current) = restore_sessions(&mut saved);
         let mut restored = Vec::new();
         let spaces: Vec<Space> = saved
             .workspaces
@@ -762,6 +783,7 @@ impl Workspace {
                 Space {
                     name: w.name,
                     root: w.root,
+                    session: w.session,
                     last_active: w.last_active,
                     tabs: Vec::new(),
                     active: 0,
@@ -861,8 +883,10 @@ impl Workspace {
             }
         }));
         let mut this = Self {
-            current: saved.current.min(spaces.len().saturating_sub(1)),
             spaces,
+            sessions,
+            current_session,
+            current,
             panes: HashMap::new(),
             next_id: 0,
             tab_stamps: HashMap::new(),
@@ -1012,7 +1036,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     // The explorer a launch without workspaces opened gives
                     // way: its empty state reopens it.
-                    let asking = this.spaces.is_empty()
+                    let asking = this.visible_space_indexes().is_empty()
                         && matches!(this.overlay, Some((Overlay::Explorer(_), _)));
                     if this.overlay.is_none() || asking {
                         this.open_onboarding(Some(probe), window, cx);

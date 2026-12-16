@@ -3,14 +3,99 @@
 use super::*;
 use crate::shared::language;
 
+/// Normalizes the saved session list and every workspace's session, and
+/// resolves which session and workspace the window shows on restore: the
+/// saved `current` when that workspace belongs to the current session, else
+/// the most recently active workspace of that session, else the
+/// `workspaces.len()` sentinel when the session has no workspaces.
+pub(super) fn restore_sessions(saved: &mut SavedState) -> (Vec<String>, String, usize) {
+    use gentle_core::workspace_sessions::{
+        DEFAULT_SESSION, find, label_or_default, session_indexes,
+    };
+    let mut sessions: Vec<String> = Vec::new();
+    for raw in &saved.sessions {
+        let label = label_or_default(Some(raw.as_str())).to_string();
+        if find(&sessions, &label).is_none() {
+            sessions.push(label);
+        }
+    }
+    for workspace in &mut saved.workspaces {
+        workspace.session = label_or_default(Some(workspace.session.as_str())).to_string();
+        if find(&sessions, &workspace.session).is_none() {
+            sessions.push(workspace.session.clone());
+        }
+    }
+    if sessions.is_empty() {
+        sessions.push(DEFAULT_SESSION.to_string());
+    }
+    let raw_current = saved.current_session.trim();
+    let active = if raw_current.is_empty() {
+        None
+    } else {
+        find(&sessions, raw_current)
+    }
+    .or_else(|| find(&sessions, DEFAULT_SESSION))
+    .unwrap_or(0);
+    let current_session = sessions[active].clone();
+    let current = if saved.current < saved.workspaces.len()
+        && saved.workspaces[saved.current]
+            .session
+            .eq_ignore_ascii_case(&current_session)
+    {
+        saved.current
+    } else {
+        session_indexes(
+            saved
+                .workspaces
+                .iter()
+                .map(|workspace| Some(workspace.session.as_str())),
+            &current_session,
+        )
+        .into_iter()
+        .max_by_key(|&index| saved.workspaces[index].last_active)
+        .unwrap_or(saved.workspaces.len())
+    };
+    saved.sessions = sessions.clone();
+    saved.current_session = current_session.clone();
+    (sessions, current_session, current)
+}
+
 impl Workspace {
+    /// Global indexes of the workspaces in `current_session`, stored order.
+    pub(super) fn visible_space_indexes(&self) -> Vec<usize> {
+        gentle_core::workspace_sessions::session_indexes(
+            self.spaces.iter().map(|space| Some(space.session.as_str())),
+            &self.current_session,
+        )
+    }
+
+    /// Whether `index` is a workspace of the active session.
+    pub(super) fn in_active_session(&self, index: usize) -> bool {
+        self.spaces
+            .get(index)
+            .is_some_and(|space| space.in_session(&self.current_session))
+    }
+
+    /// Most recently active workspace of the active session, if any.
+    fn most_recent_visible(&self) -> Option<usize> {
+        self.visible_space_indexes()
+            .into_iter()
+            .max_by_key(|&index| self.spaces[index].last_active)
+    }
+
     /// The shown workspace; `None` before the first one is created (no saved
-    /// workspace and no folder at launch: the explorer asks for one).
+    /// workspace and no folder at launch: the explorer asks for one) and
+    /// whenever the active session has no workspaces.
     pub(super) fn space(&self) -> Option<&Space> {
-        self.spaces.get(self.current)
+        self.in_active_session(self.current)
+            .then(|| self.spaces.get(self.current))
+            .flatten()
     }
 
     pub(super) fn space_mut(&mut self) -> Option<&mut Space> {
+        if !self.in_active_session(self.current) {
+            return None;
+        }
         self.spaces.get_mut(self.current)
     }
 
@@ -21,7 +106,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.spaces.is_empty() {
+        if !self.visible_space_indexes().is_empty() {
             return false;
         }
         if !matches!(self.overlay, Some((Overlay::Explorer(_), _))) {
@@ -32,8 +117,16 @@ impl Workspace {
 
     pub(super) fn push_space(&mut self, name: Option<String>, root: PathBuf) -> usize {
         let base = name.unwrap_or_else(|| ui::split_path(&root).1);
-        let name = workspaces::unique_name(self.spaces.iter().map(|s| s.name.as_str()), &base);
-        self.spaces.push(Space::new(name, root));
+        let visible = self.visible_space_indexes();
+        let name = workspaces::unique_name(
+            visible
+                .iter()
+                .map(|&index| self.spaces[index].name.as_str()),
+            &base,
+        );
+        let mut space = Space::new(name, root);
+        space.session = self.current_session.clone();
+        self.spaces.push(space);
         self.spaces.len() - 1
     }
 
@@ -51,11 +144,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let target = match folder {
-            Some(folder) => match self.spaces.iter().position(|s| s.root == folder) {
-                Some(index) => index,
-                None => self.push_space(None, folder),
-            },
-            None if self.spaces.is_empty() => {
+            Some(folder) => {
+                let visible = self.visible_space_indexes();
+                match visible.into_iter().find(|&i| self.spaces[i].root == folder) {
+                    Some(index) => index,
+                    None => self.push_space(None, folder),
+                }
+            }
+            None if self.visible_space_indexes().is_empty() => {
                 match prompt {
                     Some(prompt) => {
                         let root = self.root();
@@ -65,7 +161,8 @@ impl Workspace {
                 }
                 return;
             }
-            None => self.current,
+            None if self.in_active_session(self.current) => self.current,
+            None => self.most_recent_visible().unwrap_or(self.spaces.len()),
         };
         self.current = target;
         if let Some(prompt) = prompt {
@@ -101,11 +198,11 @@ impl Workspace {
     /// [`Self::recent_folders`] without those a workspace is open at: the
     /// palette lists the open workspaces already.
     pub(super) fn recent_folders_without_workspace(&self) -> Vec<PathBuf> {
+        let visible = self.visible_space_indexes();
+        let roots: Vec<&PathBuf> = visible.iter().map(|&i| &self.spaces[i].root).collect();
         self.recent_folders()
             .into_iter()
-            .filter(|folder| {
-                workspaces::find_root(self.spaces.iter().map(|s| &s.root), folder).is_none()
-            })
+            .filter(|folder| workspaces::find_root(roots.iter().copied(), folder).is_none())
             .collect()
     }
 
@@ -119,6 +216,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.in_active_session(index) {
+            return;
+        }
         if index != self.current {
             self.switch_workspace(index, window, cx);
             return;
@@ -146,7 +246,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if index >= self.spaces.len() {
+        if !self.in_active_session(index) {
             return;
         }
         self.close_popups(window, cx);
@@ -194,14 +294,19 @@ impl Workspace {
         }
     }
 
-    /// Workspace indexes in the order the sidebar draws them: a project
-    /// group's members together, at its first member's place.
+    /// Global workspace indexes of the active session in the order the
+    /// sidebar draws them: a project group's members together, at its first
+    /// member's place.
     pub(super) fn workspace_sidebar_order(&self) -> Vec<usize> {
+        let visible = self.visible_space_indexes();
         gentle_core::workspaces::sidebar_order(
-            self.spaces
+            visible
                 .iter()
-                .map(|space| space.project_group.as_deref()),
+                .map(|&index| self.spaces[index].project_group.as_deref()),
         )
+        .into_iter()
+        .map(|local| visible[local])
+        .collect()
     }
 
     /// Workspace `n` (1-based) in sidebar order; 9 is the last one. Nothing
@@ -233,7 +338,7 @@ impl Workspace {
         // The first workspace is at the index shown before it existed, so
         // switching to it is no change: the Files sidebar, rooted at the
         // launch folder until now, is told here.
-        let first = self.spaces.is_empty();
+        let first = self.visible_space_indexes().is_empty();
         let index = self.push_space(name.filter(|n| !n.trim().is_empty()), root);
         self.switch_workspace(index, window, cx);
         if first {
@@ -250,6 +355,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.in_active_session(index) {
+            return;
+        }
         let Some(space) = self.spaces.get_mut(index) else {
             return;
         };
@@ -383,12 +491,14 @@ impl Workspace {
     }
 
     pub(super) fn rename_workspace(&mut self, index: usize, name: String, cx: &mut Context<Self>) {
-        let others = self
-            .spaces
+        if !self.in_active_session(index) {
+            return;
+        }
+        let visible = self.visible_space_indexes();
+        let others = visible
             .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != index)
-            .map(|(_, s)| s.name.as_str());
+            .filter(|&&i| i != index)
+            .map(|&i| self.spaces[i].name.as_str());
         let name = workspaces::unique_name(others, &name);
         if let Some(space) = self.spaces.get_mut(index) {
             space.name = name;
@@ -406,7 +516,7 @@ impl Workspace {
         let Some(space) = self.spaces.get(index) else {
             return;
         };
-        if self.spaces.len() < 2 {
+        if !space.in_session(&self.current_session) {
             return;
         }
         let title = format!(
@@ -450,31 +560,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if index >= self.spaces.len() || self.spaces.len() < 2 {
+        if !self.in_active_session(index) {
             return;
         }
         self.close_popups(window, cx);
         self.finish_workspace_rename(false, window, cx);
+        let mut emptied = false;
         if index == self.current {
-            let next = self.previous_workspace(index).unwrap_or(0);
-            self.switch_workspace(next, window, cx);
+            match self.previous_workspace(index) {
+                Some(next) => self.switch_workspace(next, window, cx),
+                None => emptied = true,
+            }
         }
         let space = self.spaces.remove(index);
         self.remember_folder(space.root.clone());
         self.forget_closed_in(index);
-        for tab in space.tabs {
-            for pane in tab.leaves() {
-                // An agent a server runs is left running there, detached,
-                // as "Leave running in background" leaves it; a tab not
-                // built yet never attached. Dropping any other session
-                // drops its PiProcess, which shuts the backend down.
-                if let Some(agent) = self.pane_agent(pane, cx) {
-                    agent.update(cx, |agent, _| agent.leave_running());
-                }
-                self.drop_pane(pane, cx);
-            }
-        }
-        if self.current > index {
+        self.retire_space(&space, cx);
+        if emptied {
+            self.current = self.spaces.len();
+            self.selected_machine = None;
+            self.focus_active(window, cx);
+            cx.emit(WorkspaceEvent::RootChanged(self.root()));
+        } else if self.current > index {
             self.current -= 1;
         }
         // Workspace-indexed state follows the shift, or goes with the workspace.
@@ -487,10 +594,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The workspace shown last before `index`: where deleting `index`
-    /// switches to. `None` when it is the only one.
+    /// Close a removed workspace's panes as workspace deletion does: agents a
+    /// server runs are left running detached; every other session drops its
+    /// PiProcess and shuts its backend down.
+    fn retire_space(&mut self, space: &Space, cx: &mut App) {
+        for tab in &space.tabs {
+            for pane in tab.leaves() {
+                if let Some(agent) = self.pane_agent(pane, cx) {
+                    agent.update(cx, |agent, _| agent.leave_running());
+                }
+                self.drop_pane(pane, cx);
+            }
+        }
+    }
+
+    /// The workspace of the active session shown last before `index`: where
+    /// deleting `index` switches to. `None` when it is the only one.
     pub(super) fn previous_workspace(&self, index: usize) -> Option<usize> {
-        (0..self.spaces.len())
+        self.visible_space_indexes()
+            .into_iter()
             .filter(|i| *i != index)
             .max_by_key(|i| self.spaces[*i].last_active)
     }
@@ -507,16 +629,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // `order` lists the active session's global indexes in their new
+        // stored order; other sessions stay in their slots untouched.
+        let active = self.visible_space_indexes();
+        let mut sorted = order.to_vec();
+        sorted.sort_unstable();
+        if sorted != active {
+            return;
+        }
         self.close_popups(window, cx);
-        let remap = gentle_core::workspaces::workspace_index_remap(order);
+        let mut mapping: Vec<usize> = (0..self.spaces.len()).collect();
+        for (&slot, &old_index) in active.iter().zip(order) {
+            mapping[slot] = old_index;
+        }
+        let remap = gentle_core::workspaces::workspace_index_remap(&mapping);
 
         let mut old: Vec<Option<Space>> = self.spaces.drain(..).map(Some).collect();
-        self.spaces = order
+        self.spaces = mapping
             .iter()
             .filter_map(|old_index| old.get_mut(*old_index).and_then(Option::take))
             .collect();
 
-        self.current = remap.get(self.current).copied().unwrap_or(0);
+        self.current = if self.current >= self.spaces.len() {
+            self.spaces.len()
+        } else {
+            remap.get(self.current).copied().unwrap_or(0)
+        };
         self.workspace_rename = self.workspace_rename.take().and_then(|mut rename| {
             rename.index = *remap.get(rename.index)?;
             Some(rename)
@@ -537,6 +675,198 @@ impl Workspace {
             super::tab_panel::remap_selection_space(self.tab_selection.take(), selection_space);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Switch the visible workspace set to the session named `label`.
+    /// Unknown names and the already-active session are errors/no-ops; on a
+    /// change the other session's panes and agents stay alive untouched, and
+    /// this session's most recently active workspace (or the empty sentinel)
+    /// becomes current.
+    pub(super) fn switch_session(
+        &mut self,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use gentle_core::workspace_sessions::find;
+        let Some(index) = find(&self.sessions, label) else {
+            return Err(
+                language::text(cx, "workspace.session.error.not_found").replace("{}", label)
+            );
+        };
+        let target_session = self.sessions[index].clone();
+        if target_session.eq_ignore_ascii_case(&self.current_session) {
+            return Ok(());
+        }
+        self.close_popups(window, cx);
+        // Selection belongs to the shown workspace; it does not survive a switch.
+        self.clear_tab_selection(cx);
+        // A rename left by switching keeps its name, like a blur.
+        self.finish_workspace_rename(true, window, cx);
+        self.current_session = target_session;
+        self.current = self.most_recent_visible().unwrap_or(self.spaces.len());
+        if let Some(index) = self.in_active_session(self.current).then_some(self.current) {
+            if !self.spaces[index].tabs.is_empty() {
+                let active = self.spaces[index].active;
+                self.activate(active, window, cx);
+            } else {
+                self.focus_active(window, cx);
+                self.selected_machine = None;
+            }
+            self.spaces[index].last_active = workspaces::now();
+            self.remember_folder(self.spaces[index].root.clone());
+        } else {
+            self.focus_active(window, cx);
+            self.selected_machine = None;
+        }
+        cx.emit(WorkspaceEvent::RootChanged(self.root()));
+        self.schedule_save(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Create and switch to a new, empty session.
+    pub(super) fn create_session(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use gentle_core::workspace_sessions::{find, valid_name};
+        if !valid_name(name) {
+            return Err(language::text(cx, "workspace.session.error.invalid_name"));
+        }
+        if find(&self.sessions, name).is_some() {
+            return Err(language::text(cx, "workspace.session.error.exists").replace("{}", name));
+        }
+        self.sessions.push(name.to_string());
+        self.switch_session(name, window, cx)?;
+        self.schedule_save(cx);
+        Ok(())
+    }
+
+    /// Rename session `old` to `new`, updating every workspace that belongs
+    /// to it and the active session name when it was shown.
+    pub(super) fn rename_session(
+        &mut self,
+        old: &str,
+        new: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use gentle_core::workspace_sessions::{find, valid_name};
+        let Some(index) = find(&self.sessions, old) else {
+            return Err(language::text(cx, "workspace.session.error.not_found").replace("{}", old));
+        };
+        if !valid_name(new) {
+            return Err(language::text(cx, "workspace.session.error.invalid_name"));
+        }
+        if let Some(existing) = find(&self.sessions, new)
+            && existing != index
+        {
+            return Err(language::text(cx, "workspace.session.error.exists").replace("{}", new));
+        }
+        let previous = self.sessions[index].clone();
+        self.sessions[index] = new.to_string();
+        for space in &mut self.spaces {
+            if space.in_session(&previous) {
+                space.session = new.to_string();
+            }
+        }
+        if self.current_session.eq_ignore_ascii_case(&previous) {
+            self.current_session = new.to_string();
+        }
+        self.schedule_save(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Delete session `name`: its workspaces close exactly like workspace
+    /// deletion, leaving the last session refused. When it was the shown
+    /// session, another session takes over with its most recently active
+    /// workspace (or the sentinel when it has none).
+    pub(super) fn delete_session(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use gentle_core::workspace_sessions::find;
+        let Some(index) = find(&self.sessions, name) else {
+            return Err(language::text(cx, "workspace.session.error.not_found").replace("{}", name));
+        };
+        if self.sessions.len() <= 1 {
+            return Err(language::text(cx, "workspace.session.error.last"));
+        }
+        let label = self.sessions[index].clone();
+        let was_active = self.current_session.eq_ignore_ascii_case(&label);
+        self.close_popups(window, cx);
+        self.finish_workspace_rename(false, window, cx);
+        if was_active {
+            let next = if index + 1 < self.sessions.len() {
+                index + 1
+            } else {
+                index - 1
+            };
+            let next_label = self.sessions[next].clone();
+            self.switch_session(&next_label, window, cx)?;
+        }
+        self.sessions.remove(index);
+        let current_was_sentinel = self.current >= self.spaces.len();
+        let removed: Vec<usize> = self
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|(_, space)| space.in_session(&label))
+            .map(|(index, _)| index)
+            .collect();
+        let mut old_to_new: Vec<Option<usize>> = vec![None; self.spaces.len()];
+        let mut kept = Vec::with_capacity(self.spaces.len() - removed.len());
+        let mut old: Vec<Option<Space>> = self.spaces.drain(..).map(Some).collect();
+        for (old_index, slot) in old.iter_mut().enumerate() {
+            let Some(space) = slot.take() else {
+                continue;
+            };
+            if removed.binary_search(&old_index).is_ok() {
+                self.remember_folder(space.root.clone());
+                self.retire_space(&space, cx);
+            } else {
+                old_to_new[old_index] = Some(kept.len());
+                kept.push(space);
+            }
+        }
+        self.spaces = kept;
+        self.current = if current_was_sentinel {
+            self.spaces.len()
+        } else {
+            old_to_new
+                .get(self.current)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| {
+                    self.visible_space_indexes()
+                        .into_iter()
+                        .max_by_key(|&index| self.spaces[index].last_active)
+                        .unwrap_or(self.spaces.len())
+                })
+        };
+        self.closed.retain_mut(
+            |closed| match old_to_new.get(closed.space).copied().flatten() {
+                Some(new) => {
+                    closed.space = new;
+                    true
+                }
+                None => false,
+            },
+        );
+        let selection_space = self
+            .tab_selection
+            .as_ref()
+            .and_then(|sel| old_to_new.get(sel.space).copied().flatten());
+        self.tab_selection =
+            super::tab_panel::remap_selection_space(self.tab_selection.take(), selection_space);
+        self.schedule_save(cx);
+        cx.notify();
+        Ok(())
     }
 
     pub(super) fn confirm_switch_branch(
@@ -608,8 +938,8 @@ mod tests {
     use super::super::tab_panel::tests::with_workspace;
     use super::{
         ExplorerEvent, NewTab, NewTerminalTab, NextAgent, NextWorkspace, Overlay, PaneKind,
-        PaneTree, PrevAgent, PrevWorkspace, SavedPane, SavedTab, Space, Tab, TabState, Workspace,
-        WorkspaceEvent, workspaces,
+        PaneTree, PrevAgent, PrevWorkspace, SavedPane, SavedState, SavedTab, Space, Tab, TabState,
+        Workspace, WorkspaceEvent, restore_sessions, workspaces,
     };
 
     /// A folder of its own under the system temp dir, removed when dropped.
@@ -1006,5 +1336,348 @@ mod tests {
             ws.on_prev_agent(&PrevAgent, window, cx);
             assert_eq!((ws.current, ws.spaces[0].active), (0, 4));
         });
+    }
+
+    fn session_space(name: &str, session: &str, root: PathBuf) -> Space {
+        let mut space = Space::new(name.to_string(), root);
+        space.session = session.to_string();
+        space
+    }
+
+    /// Workspace sets, sidebar rows, navigation and the palette see only the
+    /// active session's workspaces, but every index stays a global index into
+    /// `spaces`.
+    #[gpui::test]
+    fn workspace_sets_are_scoped_to_the_active_session_with_global_indexes(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = std::env::temp_dir();
+        let mut a = session_space("A", "default", temp.clone());
+        a.last_active = 1;
+        a.project_group = Some("P".into());
+        let mut b = session_space("B", "work", temp.clone());
+        b.last_active = 5;
+        b.project_group = Some("G".into());
+        let mut c = session_space("C", "default", temp.clone());
+        c.last_active = 3;
+        let mut d = session_space("D", "work", temp);
+        d.last_active = 2;
+        d.project_group = Some("G".into());
+        with_workspace(cx, vec![a, b, c, d], 1, |ws, window, cx| {
+            assert_eq!(ws.current_session, "work");
+            assert_eq!(ws.visible_space_indexes(), vec![1, 3]);
+            let sidebar = ws.sidebar_spaces(cx);
+            assert_eq!(
+                sidebar.iter().map(|space| space.index).collect::<Vec<_>>(),
+                vec![1, 3]
+            );
+            assert_eq!(
+                sidebar
+                    .iter()
+                    .map(|space| space.name.to_string())
+                    .collect::<Vec<_>>(),
+                vec!["B", "D"]
+            );
+            assert_eq!(ws.workspace_sidebar_order(), vec![1, 3]);
+            assert_eq!(
+                ws.workspace_rows()
+                    .iter()
+                    .map(|row| row.index)
+                    .collect::<Vec<_>>(),
+                vec![1, 3]
+            );
+            // Switching to another session's global index is ignored.
+            ws.switch_workspace(0, window, cx);
+            assert_eq!(ws.current, 1);
+            ws.select_workspace(2, window, cx);
+            assert_eq!(ws.current, 1);
+            // Next/previous and GoTo N wrap within the active session only.
+            ws.step_workspace(true, window, cx);
+            assert_eq!(ws.current, 3);
+            ws.step_workspace(true, window, cx);
+            assert_eq!(ws.current, 1);
+            ws.step_workspace(false, window, cx);
+            assert_eq!(ws.current, 3);
+            ws.go_to_workspace(2, window, cx);
+            assert_eq!(ws.current, 3);
+            ws.go_to_workspace(1, window, cx);
+            assert_eq!(ws.current, 1);
+            ws.go_to_workspace(3, window, cx);
+            assert_eq!(ws.current, 1, "there is no third workspace in this session");
+        });
+    }
+
+    /// Switching sessions changes the visible set and current workspace while
+    /// leaving the other session's built tabs and panes in the map, and can
+    /// switch back to the workspace it showed last.
+    #[gpui::test]
+    fn switching_sessions_keeps_other_sessions_panes_alive(cx: &mut TestAppContext) {
+        let temp = std::env::temp_dir();
+        let mut a = session_space("A", "default", temp.clone());
+        a.last_active = 10;
+        let mut b = session_space("B", "default", temp.clone());
+        b.last_active = 20;
+        let mut c = session_space("C", "work", temp.clone());
+        c.last_active = 5;
+        let mut d = session_space("D", "work", temp);
+        d.last_active = 30;
+        with_workspace(cx, vec![a, b, c, d], 1, |ws, window, cx| {
+            ws.open_workspace_tab(1, PaneKind::Terminal, window, cx);
+            let default_pane = ws.focused_pane().unwrap();
+            assert_eq!(ws.spaces[1].tabs.len(), 1);
+
+            ws.switch_session("work", window, cx).unwrap();
+            assert_eq!(ws.current_session, "work");
+            assert_eq!(ws.current, 3, "the most recently active work workspace");
+            assert_eq!(ws.visible_space_indexes(), vec![2, 3]);
+            assert_eq!(ws.spaces[1].tabs.len(), 1, "default's tab stays");
+            assert!(
+                ws.panes.contains_key(&default_pane),
+                "default pane stays alive"
+            );
+
+            ws.open_workspace_tab(3, PaneKind::Terminal, window, cx);
+            let work_pane = ws.focused_pane().unwrap();
+            assert_eq!(ws.spaces[3].tabs.len(), 1);
+
+            ws.switch_session("default", window, cx).unwrap();
+            assert_eq!(ws.current_session, "default");
+            assert_eq!(ws.current, 1, "B was default's most recent workspace");
+            assert_eq!(ws.focused_pane(), Some(default_pane));
+            assert!(ws.panes.contains_key(&work_pane), "work pane stays alive");
+            assert_eq!(ws.spaces[3].tabs.len(), 1);
+
+            assert!(ws.switch_session("missing", window, cx).is_err());
+            assert_eq!(ws.current_session, "default");
+            assert!(ws.switch_session("DEFAULT", window, cx).is_ok());
+            assert_eq!(ws.current, 1, "already active is a no-op");
+        });
+    }
+
+    /// Creating and renaming sessions validates names case-insensitively,
+    /// updates every member workspace, and a new session starts empty.
+    #[gpui::test]
+    fn creating_and_renaming_sessions_validates_and_updates_members(cx: &mut TestAppContext) {
+        let folder = Folder::new("session-created");
+        let root = folder.0.clone();
+        with_workspace(
+            cx,
+            vec![session_space("A", "default", std::env::temp_dir())],
+            0,
+            move |ws, window, cx| {
+                assert!(ws.create_session("  ", window, cx).is_err());
+                assert!(ws.create_session("DEFAULT", window, cx).is_err());
+                ws.create_session("work", window, cx).unwrap();
+                assert_eq!(ws.sessions, vec!["default", "work"]);
+                assert_eq!(ws.current_session, "work");
+                assert_eq!(ws.current, ws.spaces.len(), "a new session starts empty");
+                assert!(ws.space().is_none());
+                assert!(ws.visible_space_indexes().is_empty());
+
+                ws.create_workspace(Some("P".into()), root.clone(), window, cx);
+                assert_eq!(ws.current, 1);
+                assert_eq!(ws.spaces[1].session, "work");
+                assert_eq!(ws.visible_space_indexes(), vec![1]);
+
+                assert!(ws.rename_session("work", "Default", cx).is_err());
+                assert!(ws.rename_session("work", " bad ", cx).is_err());
+                ws.rename_session("work", "Work", cx).unwrap();
+                assert_eq!(ws.sessions, vec!["default", "Work"]);
+                assert_eq!(ws.current_session, "Work");
+                assert_eq!(ws.spaces[1].session, "Work");
+                assert_eq!(ws.spaces[0].session, "default");
+                ws.rename_session("Work", "WORK", cx).unwrap();
+                assert_eq!(ws.current_session, "WORK");
+                assert_eq!(ws.spaces[1].session, "WORK");
+
+                // Workspace names and folders are scoped to each session.
+                ws.create_session("other", window, cx).unwrap();
+                ws.create_workspace(Some("P".into()), root.clone(), window, cx);
+                assert_eq!(
+                    ws.spaces.last().unwrap().name,
+                    "P",
+                    "the same name and folder may exist in another session"
+                );
+                ws.push_space(Some("P".into()), root);
+                assert_eq!(ws.spaces.last().unwrap().name, "P 2");
+            },
+        );
+    }
+
+    /// Deleting a session refuses the last one, closes only its own spaces'
+    /// panes, and when active switches to another session's workspace.
+    #[gpui::test]
+    fn deleting_sessions_closes_only_that_sessions_spaces(cx: &mut TestAppContext) {
+        let temp = std::env::temp_dir();
+        let mut a = session_space("A", "default", temp.clone());
+        a.last_active = 10;
+        let mut w1 = session_space("W1", "work", temp.clone());
+        w1.last_active = 15;
+        let mut b = session_space("B", "default", temp.clone());
+        b.last_active = 20;
+        let mut w2 = session_space("W2", "work", temp);
+        w2.last_active = 25;
+        with_workspace(cx, vec![a, w1, b, w2], 1, |ws, window, cx| {
+            ws.open_workspace_tab(1, PaneKind::Terminal, window, cx);
+            let work1_pane = ws.focused_pane().unwrap();
+            ws.open_workspace_tab(3, PaneKind::Terminal, window, cx);
+            let work2_pane = ws.focused_pane().unwrap();
+            ws.switch_session("default", window, cx).unwrap();
+            assert_eq!(ws.current, 2, "B is default's most recent workspace");
+            ws.open_workspace_tab(2, PaneKind::Terminal, window, cx);
+            let default_pane = ws.focused_pane().unwrap();
+
+            // Delete the inactive session: its spaces and panes go, the
+            // default session's current workspace shifts with the removal.
+            ws.delete_session("work", window, cx).unwrap();
+            assert_eq!(ws.sessions, vec!["default"]);
+            assert_eq!(ws.current_session, "default");
+            assert_eq!(ws.spaces.len(), 2);
+            assert_eq!(ws.current, 1);
+            assert_eq!(ws.space().unwrap().name, "B");
+            assert!(!ws.panes.contains_key(&work1_pane));
+            assert!(!ws.panes.contains_key(&work2_pane));
+            assert!(ws.panes.contains_key(&default_pane));
+            assert_eq!(ws.spaces[1].tabs.len(), 1);
+
+            // Adding another session and deleting it while active switches
+            // back to default's most recently active workspace.
+            ws.create_session("work2", window, cx).unwrap();
+            ws.create_workspace(None, temp_dir(), window, cx);
+            ws.open_workspace_tab(ws.current, PaneKind::Terminal, window, cx);
+            let work2_pane = ws.focused_pane().unwrap();
+            ws.delete_session("work2", window, cx).unwrap();
+            assert_eq!(ws.sessions, vec!["default"]);
+            assert_eq!(ws.current_session, "default");
+            assert_eq!(ws.space().unwrap().name, "B");
+            assert_eq!(ws.current, 1);
+            assert!(!ws.panes.contains_key(&work2_pane));
+            assert!(ws.panes.contains_key(&default_pane));
+
+            // The last session is refused; unknown names are errors too.
+            assert!(ws.delete_session("default", window, cx).is_err());
+            assert!(ws.delete_session("missing", window, cx).is_err());
+            assert_eq!(ws.sessions, vec!["default"]);
+            assert_eq!(ws.spaces.len(), 2);
+        });
+    }
+
+    /// An empty active session shows no workspace; opening a folder there
+    /// creates the workspace inside that session, leaving others untouched.
+    #[gpui::test]
+    fn an_empty_active_session_opens_workspaces_in_itself(cx: &mut TestAppContext) {
+        let folder = Folder::new("empty-session-open");
+        let root = folder.0.clone();
+        with_workspace(
+            cx,
+            vec![session_space("A", "default", std::env::temp_dir())],
+            0,
+            move |ws, window, cx| {
+                ws.sessions.push("work".into());
+                ws.current_session = "work".into();
+                ws.current = ws.spaces.len();
+                assert!(ws.space().is_none());
+                assert!(ws.visible_space_indexes().is_empty());
+
+                ws.show_folder(root.clone(), window, cx);
+                assert_eq!(ws.spaces.len(), 2);
+                assert_eq!(ws.spaces[1].session, "work");
+                assert_eq!(ws.spaces[1].root, root);
+                assert_eq!(ws.current, 1);
+                assert_eq!(ws.visible_space_indexes(), vec![1]);
+                assert_eq!(ws.spaces[0].session, "default");
+                assert_eq!(
+                    ws.space().unwrap().name,
+                    root.file_name().unwrap().to_string_lossy()
+                );
+            },
+        );
+    }
+
+    /// Persistence writes every workspace's session, the session list and the
+    /// active session, and restore resolves the current session's workspace
+    /// (by `last_active`, or the sentinel when it has none).
+    #[gpui::test]
+    fn sessions_round_trip_through_the_snapshot(cx: &mut TestAppContext) {
+        let temp = std::env::temp_dir();
+        let mut a = session_space("A", "default", temp.clone());
+        a.last_active = 10;
+        let mut b = session_space("B", "default", temp.clone());
+        b.last_active = 20;
+        let mut c = session_space("C", "work", temp);
+        c.last_active = 30;
+        with_workspace(cx, vec![a, b, c], 2, |ws, window, cx| {
+            ws.sessions.push("empty".into());
+            let state = ws.snapshot(cx);
+            assert_eq!(state.sessions, vec!["default", "work", "empty"]);
+            assert_eq!(state.current_session, "work");
+            assert_eq!(state.current, 2);
+            assert_eq!(
+                state
+                    .workspaces
+                    .iter()
+                    .map(|workspace| workspace.session.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["default", "default", "work"]
+            );
+            let json = serde_json::to_string(&state).unwrap();
+            let mut loaded: SavedState = serde_json::from_str(&json).unwrap();
+            let (sessions, current_session, current) = restore_sessions(&mut loaded);
+            assert_eq!(sessions, state.sessions);
+            assert_eq!(current_session, "work");
+            assert_eq!(current, 2);
+            assert_eq!(
+                loaded
+                    .workspaces
+                    .iter()
+                    .map(|workspace| workspace.session.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["default", "default", "work"]
+            );
+
+            // A stale current from another session falls back to the active
+            // session's most recently active workspace (B, last_active 20).
+            let mut stray = state.clone();
+            stray.current_session = "default".into();
+            stray.current = 2;
+            let mut stray: SavedState =
+                serde_json::from_str(&serde_json::to_string(&stray).unwrap()).unwrap();
+            let (_, current_session, current) = restore_sessions(&mut stray);
+            assert_eq!(current_session, "default");
+            assert_eq!(current, 1, "B is default's most recently active workspace");
+
+            // Switching back restores that session's own current workspace.
+            ws.switch_session("default", window, cx).unwrap();
+            assert_eq!(ws.current, 1);
+            let state = ws.snapshot(cx);
+            assert_eq!(state.current_session, "default");
+            assert_eq!(state.current, 1);
+            let mut loaded: SavedState =
+                serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+            let (_, current_session, current) = restore_sessions(&mut loaded);
+            assert_eq!((current_session.as_str(), current), ("default", 1));
+
+            // An empty session writes the sentinel as 0 and restores the
+            // sentinel when the active session has no workspaces.
+            ws.switch_session("empty", window, cx).unwrap();
+            assert_eq!(ws.current, ws.spaces.len());
+            assert!(ws.space().is_none());
+            let state = ws.snapshot(cx);
+            assert_eq!(state.current_session, "empty");
+            assert_eq!(state.current, 0, "the sentinel saves as 0");
+            let mut loaded: SavedState =
+                serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+            let (_, current_session, current) = restore_sessions(&mut loaded);
+            assert_eq!(current_session, "empty");
+            assert_eq!(
+                current,
+                loaded.workspaces.len(),
+                "an empty session restores the sentinel"
+            );
+        });
+    }
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir()
     }
 }

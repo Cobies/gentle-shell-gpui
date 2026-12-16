@@ -121,6 +121,10 @@ pub enum PaletteAction {
     /// A Gentle Shell command whose UI is terminal-only, opened natively.
     Screen(Screen),
     SwitchWorkspace(usize),
+    /// Switch the window to the named session.
+    SwitchSession(String),
+    /// Ask for a new session's name and create it.
+    NewSession,
     /// Show the tab with this id, in whichever workspace it is.
     GoToTab(usize),
     RenameWorkspace {
@@ -250,6 +254,13 @@ pub struct Activity {
     pub needs_you: usize,
 }
 
+/// A named session as the switcher lists it.
+#[derive(Clone, Debug)]
+pub struct SessionRow {
+    pub name: String,
+    pub current: bool,
+}
+
 /// A tab of any workspace as the palette lists it.
 #[derive(Clone, Debug)]
 pub struct TabRow {
@@ -270,6 +281,7 @@ pub struct PaletteInput {
     /// Slash commands of the active agent pane.
     pub commands: Vec<gentle_core::commands::SlashCommand>,
     pub workspaces: Vec<WorkspaceRow>,
+    pub sessions: Vec<SessionRow>,
     /// Folders recently opened or closed as workspaces, most recent first,
     /// without those open now.
     pub recent: Vec<PathBuf>,
@@ -311,6 +323,7 @@ pub struct PaletteView {
     selected: usize,
     commands: Vec<Row>,
     workspaces: Vec<WorkspaceRow>,
+    sessions: Vec<SessionRow>,
     recent: Vec<PathBuf>,
     root: PathBuf,
     files: Option<Vec<FileEntry>>,
@@ -393,6 +406,7 @@ impl PaletteView {
             selected: 0,
             commands,
             workspaces: input.workspaces,
+            sessions: input.sessions,
             recent: input.recent,
             root: input.root,
             files: None,

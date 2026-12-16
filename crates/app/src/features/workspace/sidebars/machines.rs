@@ -296,7 +296,7 @@ impl Workspace {
         };
         let open = self.served_here(cx);
         let open: Vec<&str> = open.iter().map(String::as_str).collect();
-        let roots = self.space_roots();
+        let (indexes, roots) = self.space_roots();
         let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
         let listed: Vec<(&str, Option<&str>)> = here
             .sessions
@@ -307,16 +307,22 @@ impl Workspace {
             .into_iter()
             .zip(&here.sessions)
             .filter(|(placement, _)| *placement != Placement::Tab)
-            .map(|(placement, info)| Detached {
-                at: SessionRef {
-                    machine: here.saved.fingerprint.clone(),
-                    machine_name: here.saved.name.clone(),
-                    session: info.id.clone(),
-                    title: info.title.clone(),
-                },
-                status: here.status(info),
-                cwd: info.cwd.clone(),
-                placement,
+            .map(|(placement, info)| {
+                let placement = match placement {
+                    Placement::Workspace(local) => Placement::Workspace(indexes[local]),
+                    other => other,
+                };
+                Detached {
+                    at: SessionRef {
+                        machine: here.saved.fingerprint.clone(),
+                        machine_name: here.saved.name.clone(),
+                        session: info.id.clone(),
+                        title: info.title.clone(),
+                    },
+                    status: here.status(info),
+                    cwd: info.cwd.clone(),
+                    placement,
+                }
             })
             .collect()
     }
@@ -324,19 +330,22 @@ impl Workspace {
     /// Where a session of this machine running in `cwd` lists once no tab
     /// holds it: the workspace whose folder holds `cwd`, if one does.
     pub(in super::super) fn workspace_holding(&self, cwd: Option<&str>) -> Option<usize> {
-        let roots = self.space_roots();
+        let (indexes, roots) = self.space_roots();
         let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
         match machines::place_sessions(&[("", cwd)], &[], &roots, IGNORE_CASE)[..] {
-            [Placement::Workspace(index)] => Some(index),
+            [Placement::Workspace(local)] => Some(indexes[local]),
             _ => None,
         }
     }
 
-    fn space_roots(&self) -> Vec<String> {
-        self.spaces
+    /// The active session's workspace global indexes and roots.
+    fn space_roots(&self) -> (Vec<usize>, Vec<String>) {
+        let indexes = self.visible_space_indexes();
+        let roots = indexes
             .iter()
-            .map(|space| space.root.to_string_lossy().into_owned())
-            .collect()
+            .map(|&index| self.spaces[index].root.to_string_lossy().into_owned())
+            .collect();
+        (indexes, roots)
     }
 
     /// The ids of this machine's sessions a tab holds: the agents of built

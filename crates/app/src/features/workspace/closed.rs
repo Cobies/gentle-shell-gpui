@@ -496,6 +496,8 @@ mod tests {
                 // Drive the real reopen operation without startup, persistence or a real PTY.
                 let workspace = cx.new(|cx| Workspace {
                     spaces: vec![source, target],
+                    sessions: vec![gentle_core::workspace_sessions::DEFAULT_SESSION.to_string()],
+                    current_session: gentle_core::workspace_sessions::DEFAULT_SESSION.to_string(),
                     current: 0,
                     panes: HashMap::new(),
                     next_id: 3,

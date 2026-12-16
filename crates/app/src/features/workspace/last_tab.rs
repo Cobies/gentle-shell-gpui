@@ -57,7 +57,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         keep: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.spaces.len() < 2 {
+        if self.visible_space_indexes().len() < 2 {
             keep(self, space, window, cx);
             return;
         }
@@ -157,7 +157,7 @@ impl Workspace {
                         // the last one: the dialog may have stayed open.
                         if let Some(space) = this.workspace_named(&close_name)
                             && this.spaces[space].tabs.is_empty()
-                            && this.spaces.len() > 1
+                            && this.visible_space_indexes().len() > 1
                         {
                             this.close_emptied_workspace(space, window, cx);
                         }
@@ -181,9 +181,12 @@ impl Workspace {
         });
     }
 
-    /// Workspace names are unique: they find one again after its index moved.
+    /// Workspace names are unique within the active session: they find one
+    /// again after its index moved.
     fn workspace_named(&self, name: &str) -> Option<usize> {
-        self.spaces.iter().position(|space| space.name == name)
+        self.visible_space_indexes()
+            .into_iter()
+            .find(|&index| self.spaces[index].name == name)
     }
 }
 

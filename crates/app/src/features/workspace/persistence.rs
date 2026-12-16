@@ -324,6 +324,7 @@ impl Workspace {
                 SavedWorkspace {
                     name: space.name.clone(),
                     root: space.root.clone(),
+                    session: space.session.clone(),
                     tabs,
                     active_tab,
                     last_active: space.last_active,
@@ -335,8 +336,17 @@ impl Workspace {
             .collect();
         SavedState {
             version: workspaces::VERSION,
-            current: self.current,
+            // `current` indexes `workspaces`; the `spaces.len()` sentinel used
+            // when the active session is empty saves as 0, like a first launch
+            // (restore resolves the active session's own workspace or sentinel).
+            current: if self.current < self.spaces.len() {
+                self.current
+            } else {
+                0
+            },
             workspaces,
+            sessions: self.sessions.clone(),
+            current_session: self.current_session.clone(),
             sidebar: self.sidebar_visible,
             tab_layout: self.tab_layout,
             tabs_sidebar_width: self.tabs_sidebar_width,

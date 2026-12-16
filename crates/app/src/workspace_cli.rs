@@ -5,19 +5,26 @@ use std::process::{Command as Process, Stdio};
 use std::time::{Duration, Instant};
 
 use gentle_core::workspace_commands::{
-    self as protocol, Command, Output, Parsed, Reply, WorkspaceInfo,
+    self as protocol, Command, Output, Parsed, Reply, SessionInfo, WorkspaceInfo,
 };
 
 use crate::{features::workspaces, platform::instance};
 
-pub fn run(parsed: Result<Parsed, String>) -> i32 {
+#[cfg(windows)]
+fn attach_console() {
     // Release builds use the Windows GUI subsystem. Attach only in CLI mode.
-    #[cfg(windows)]
     unsafe {
         let _ = windows::Win32::System::Console::AttachConsole(
             windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
         );
     }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
+
+pub fn run(parsed: Result<Parsed, String>) -> i32 {
+    attach_console();
     let (command, json) = match parsed {
         Ok(Parsed::Help) => {
             println!("{}", protocol::HELP);
@@ -45,6 +52,35 @@ pub fn run(parsed: Result<Parsed, String>) -> i32 {
     }
 }
 
+pub fn run_session(parsed: Result<Parsed, String>) -> i32 {
+    attach_console();
+    let (command, json) = match parsed {
+        Ok(Parsed::Help) => {
+            println!("{}", protocol::SESSION_HELP);
+            return 0;
+        }
+        Ok(Parsed::Run { command, json }) => (command, json),
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return 2;
+        }
+    };
+    let command = match prepare_session(command) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return 2;
+        }
+    };
+    match execute_session(&command).and_then(|output| print_output(output, json)) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            1
+        }
+    }
+}
+
 fn prepare(mut command: Command) -> Result<Command, String> {
     match &mut command {
         Command::OpenTab { root, .. }
@@ -60,6 +96,17 @@ fn prepare(mut command: Command) -> Result<Command, String> {
             );
         }
         _ => {}
+    }
+    Ok(command)
+}
+
+fn prepare_session(command: Command) -> Result<Command, String> {
+    if let Command::SessionRemove { force: false, .. } = &command {
+        return Err(
+            "Removing a session closes its workspaces and stops their agents. \
+             Repeat with --force to confirm; files and conversations stay on disk."
+                .into(),
+        );
     }
     Ok(command)
 }
@@ -93,6 +140,44 @@ fn execute(command: &Command) -> Reply {
             .collect();
         return protocol::select(infos, matches!(command, Command::Current));
     }
+    start_and_retry(command)
+}
+
+fn execute_session(command: &Command) -> Reply {
+    if let Some(reply) = instance::workspace(command)? {
+        return reply;
+    }
+    // Read-only session commands can inspect the last saved state too.
+    if matches!(command, Command::SessionList | Command::SessionCurrent) {
+        let state = workspaces::load();
+        return protocol::select_sessions(
+            session_infos(&state),
+            matches!(command, Command::SessionCurrent),
+        );
+    }
+    start_and_retry(command)
+}
+
+fn session_infos(state: &workspaces::SavedState) -> Vec<SessionInfo> {
+    state
+        .sessions
+        .iter()
+        .map(|name| SessionInfo {
+            name: name.clone(),
+            active: name.eq_ignore_ascii_case(&state.current_session),
+            workspaces: gentle_core::workspace_sessions::session_indexes(
+                state
+                    .workspaces
+                    .iter()
+                    .map(|workspace| Some(workspace.session.as_str())),
+                name,
+            )
+            .len(),
+        })
+        .collect()
+}
+
+fn start_and_retry(command: &Command) -> Reply {
     // No connection was made, so no command was sent. Start the normal app
     // and retry only until a connection exists; never retry an uncertain mutation.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -136,6 +221,22 @@ fn print_output(output: Output, json: bool) -> Result<(), String> {
                         info.root.display(),
                         info.tabs
                     );
+                }
+            }
+        }
+        Output::Sessions(infos) if json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&infos).map_err(|e| e.to_string())?
+            );
+        }
+        Output::Sessions(infos) => {
+            if infos.is_empty() {
+                println!("No saved sessions.");
+            } else {
+                for info in infos {
+                    let marker = if info.active { "*" } else { " " };
+                    println!("{marker} {}\t{} workspace(s)", info.name, info.workspaces);
                 }
             }
         }
@@ -192,6 +293,81 @@ mod tests {
                 force: false,
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_session_command_returns_a_usage_error() {
+        let parsed = protocol::parse_session(&["bogus".into()]);
+        assert_eq!(
+            parsed,
+            Err("Invalid session command. Run gsd session --help.".into())
+        );
+        assert_eq!(run_session(parsed), 2);
+    }
+
+    #[test]
+    fn unconfirmed_session_remove_is_rejected_before_ipc() {
+        assert_eq!(
+            prepare_session(Command::SessionRemove {
+                name: "work".into(),
+                force: false,
+            }),
+            Err(
+                "Removing a session closes its workspaces and stops their agents. \
+                 Repeat with --force to confirm; files and conversations stay on disk."
+                    .into()
+            )
+        );
+        let confirmed = Command::SessionRemove {
+            name: "work".into(),
+            force: true,
+        };
+        assert_eq!(prepare_session(confirmed.clone()), Ok(confirmed));
+    }
+
+    #[test]
+    fn offline_session_list_counts_workspaces_per_session() {
+        let state: workspaces::SavedState = serde_json::from_str(
+            r#"{
+                "sessions": ["default", "work", "personal"],
+                "current_session": "work",
+                "workspaces": [
+                    {"name": "A", "root": "/a", "session": "default"},
+                    {"name": "B", "root": "/b", "session": "WORK"},
+                    {"name": "C", "root": "/c", "session": "work"},
+                    {"name": "D", "root": "/d", "session": "default"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            session_infos(&state),
+            vec![
+                SessionInfo {
+                    name: "default".into(),
+                    active: false,
+                    workspaces: 2,
+                },
+                SessionInfo {
+                    name: "work".into(),
+                    active: true,
+                    workspaces: 2,
+                },
+                SessionInfo {
+                    name: "personal".into(),
+                    active: false,
+                    workspaces: 0,
+                },
+            ]
+        );
+        assert_eq!(
+            protocol::select_sessions(session_infos(&state), true),
+            Ok(Output::Sessions(vec![SessionInfo {
+                name: "work".into(),
+                active: true,
+                workspaces: 2,
+            }]))
         );
     }
 }

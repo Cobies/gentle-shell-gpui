@@ -63,7 +63,22 @@ gsd workspace set-root web ./src
 gsd workspace remove web --force
 ```
 
-`gsd workspace --help` lists the commands. Relative paths are resolved from the calling terminal. List and current read the live state when Desktop is open, otherwise the last saved state; mutations start Desktop if needed. Switching keeps other agents running. Changing a root only affects Files and future tabs; existing tabs keep their own working folders. Removing a workspace closes its tabs and stops its agents, but keeps files and conversations; `--force` explicitly confirms this. Each workspace still has one root. Use `gsd ./workspace` to open a directory literally named `workspace`.
+`gsd workspace --help` lists the commands. Relative paths are resolved from the calling terminal. List and current read the live state when Desktop is open, otherwise the last saved state; mutations start Desktop if needed. Switching keeps other agents running. Changing a root only affects Files and future tabs; existing tabs keep their own working folders. Removing a workspace closes its tabs and stops its agents, but keeps files and conversations; `--force` explicitly confirms this. Each workspace still has one root. `gsd workspace …` commands act on the current session. Use `gsd ./workspace` to open a directory literally named `workspace`.
+
+Desktop groups workspaces into named sessions, the top container above them: each session has its own workspaces, tabs, terminals and agents, and switching sessions changes the whole view while the other sessions' panes, agents and terminals keep running in the background. Sessions live in `workspaces.json` with the workspaces; every workspace belongs to exactly one session, and an older `workspaces.json` opens with a `default` session holding all of its workspaces.
+
+Manage sessions from your terminal with `gsd session`:
+
+```sh
+gsd session list --json
+gsd session current
+gsd session create work
+gsd session switch work
+gsd session rename work job
+gsd session remove job --force
+```
+
+`gsd session --help` lists the commands. List and current read the live state when Desktop is open, otherwise the last saved state; mutations start Desktop if needed. Creating a session starts it empty and switches to it; switching keeps the other sessions' agents running. Removing a session closes its workspaces and stops their agents, but keeps files and conversations; without `--force` it is refused.
 
 Named workspaces (each with its own folder and tabs), saved and restored; agents in other workspaces keep running while you switch. An agent tab is named after its conversation, as Tern does: after your first prompt the tab's model writes a short title (2–6 words, in the prompt's language; one quick extra request with no tools or thinking) and the session takes it as its name. Until it arrives the tab shows your first prompt's first line; `/name` or a name Gentle Shell gives the session wins over it. Restored tabs show their name from the first frame, before they are opened again. A restored agent tab shows its conversation, read from its session file, while its Gentle Shell starts; what you type waits in the composer until it's ready. A dot on the title bar's workspace chip says an agent in another workspace is working (accent) or needs you (amber) (with vertical tabs, each project row also carries its own dot), and the switcher (⌃⌘K) shows which: "working" or "needs you" on each workspace.
 

@@ -35,10 +35,13 @@ fn sample() -> SavedState {
     SavedState {
         version: VERSION,
         current: 1,
+        sessions: vec!["default".into()],
+        current_session: "default".into(),
         workspaces: vec![
             SavedWorkspace {
                 name: "Default".into(),
                 root: PathBuf::from("/tmp"),
+                session: "default".into(),
                 tabs: vec![SavedTab {
                     stamps: Default::default(),
                     layout: PaneTree::Leaf(agent.clone()),
@@ -54,6 +57,7 @@ fn sample() -> SavedState {
             SavedWorkspace {
                 name: "project".into(),
                 root: PathBuf::from("/tmp/project"),
+                session: "default".into(),
                 tabs: vec![SavedTab {
                     stamps: Default::default(),
                     pinned: false,
@@ -439,4 +443,133 @@ fn tab_stamps_round_trip_and_are_optional() {
     let back: SavedState = serde_json::from_value(json).unwrap();
     assert_eq!(back.workspaces, state.workspaces);
     assert!(back.workspaces[1].tabs[0].stamps.is_unset());
+}
+
+/// A file from before named sessions loads as the default session with all
+/// its workspaces, keeping project groups and other old fields.
+#[test]
+fn a_file_from_before_sessions_loads_as_the_default_session() {
+    let state: SavedState = serde_json::from_value(serde_json::json!({
+        "workspaces": [
+            { "name": "One", "root": "/one" },
+            { "name": "Two", "root": "/two", "project_group": "Example" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(state.sessions, vec!["default"]);
+    assert_eq!(state.current_session, "default");
+    assert!(
+        state
+            .workspaces
+            .iter()
+            .all(|workspace| workspace.session == "default")
+    );
+    assert_eq!(
+        state.workspaces[1].project_group.as_deref(),
+        Some("Example")
+    );
+    assert_eq!(SavedState::default().sessions, vec!["default"]);
+    assert_eq!(SavedState::default().current_session, "default");
+}
+
+/// Named sessions keep their order, each workspace its session, and the
+/// active session round-trips.
+#[test]
+fn named_sessions_round_trip_with_order_membership_and_current() {
+    let mut state = sample();
+    state.sessions = vec!["work".into(), "default".into(), "personal".into()];
+    state.current_session = "personal".into();
+    state.workspaces[0].session = "work".into();
+    state.workspaces[1].session = "personal".into();
+    let json = serde_json::to_value(&state).unwrap();
+    let back: SavedState = serde_json::from_value(json).unwrap();
+    assert_eq!(back, state);
+    assert_eq!(back.sessions, ["work", "default", "personal"]);
+    assert_eq!(back.current_session, "personal");
+    assert_eq!(back.workspaces[0].session, "work");
+    assert_eq!(back.workspaces[1].session, "personal");
+}
+
+/// Session labels are trimmed and deduped case-insensitively keeping the
+/// first spelling; a workspace's blank or missing session falls back to
+/// `default` and is appended to the session list in workspace order.
+#[test]
+fn session_labels_are_normalized_and_workspace_sessions_appended() {
+    let state: SavedState = serde_json::from_value(serde_json::json!({
+        "sessions": [" Work ", "work", "personal", "WORK"],
+        "current_session": "missing",
+        "workspaces": [
+            { "name": "A", "root": "/a", "session": "Work" },
+            { "name": "B", "root": "/b", "session": "  " },
+            { "name": "C", "root": "/c", "session": " docs " },
+            { "name": "D", "root": "/d" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(state.sessions, ["Work", "personal", "default", "docs"]);
+    assert_eq!(state.workspaces[0].session, "Work");
+    assert_eq!(state.workspaces[1].session, "default");
+    assert_eq!(state.workspaces[2].session, "docs");
+    assert_eq!(state.workspaces[3].session, "default");
+    // An unknown current falls back to the listed default session.
+    assert_eq!(state.current_session, "default");
+}
+
+/// A blank current session falls back to `default` when listed, else to the
+/// first session; a known current takes the listed spelling.
+#[test]
+fn current_session_falls_back_to_default_then_first() {
+    let no_default: SavedState = serde_json::from_value(serde_json::json!({
+        "sessions": ["work", "personal"],
+        "current_session": "",
+        "workspaces": []
+    }))
+    .unwrap();
+    assert_eq!(no_default.sessions, ["work", "personal"]);
+    assert_eq!(no_default.current_session, "work");
+
+    let with_default: SavedState = serde_json::from_value(serde_json::json!({
+        "sessions": ["work", "default", "personal"],
+        "current_session": "  ",
+        "workspaces": []
+    }))
+    .unwrap();
+    assert_eq!(with_default.current_session, "default");
+
+    let known: SavedState = serde_json::from_value(serde_json::json!({
+        "sessions": ["Work", "personal"],
+        "current_session": "  WORK  ",
+        "workspaces": []
+    }))
+    .unwrap();
+    assert_eq!(known.current_session, "Work");
+
+    let empty: SavedState = serde_json::from_value(serde_json::json!({
+        "sessions": [],
+        "workspaces": []
+    }))
+    .unwrap();
+    assert_eq!(empty.sessions, ["default"]);
+    assert_eq!(empty.current_session, "default");
+}
+
+/// Saving writes the new fields and a reload reads them back identically.
+#[test]
+fn saving_writes_sessions_and_reload_reads_them_back() {
+    let dir = std::env::temp_dir().join(format!("gentle-ws-sessions-{}", std::process::id()));
+    let path = dir.join("workspaces.json");
+    let mut state = sample();
+    state.sessions = vec!["work".into(), "personal".into()];
+    state.current_session = "work".into();
+    state.workspaces[0].session = "work".into();
+    state.workspaces[1].session = "personal".into();
+    save_to(&path, &state).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["sessions"], serde_json::json!(["work", "personal"]));
+    assert_eq!(saved["current_session"], "work");
+    assert_eq!(saved["workspaces"][0]["session"], "work");
+    assert_eq!(saved["workspaces"][1]["session"], "personal");
+    assert_eq!(load_from(&path), Some(state));
+    let _ = std::fs::remove_dir_all(dir);
 }

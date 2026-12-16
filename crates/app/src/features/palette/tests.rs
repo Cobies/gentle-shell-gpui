@@ -38,6 +38,7 @@ fn open(cx: &mut TestAppContext, root: PathBuf) -> (Entity<PaletteView>, &mut Vi
             .collect(),
         commands: Vec::new(),
         workspaces: Vec::new(),
+        sessions: Vec::new(),
         recent: Vec::new(),
         root,
         category: Category::Commands,

@@ -58,10 +58,12 @@ impl Workspace {
             .map(|t| t.read(cx).commands())
             .unwrap_or_default();
         let workspaces = self.workspace_rows();
+        let sessions = self.palette_sessions();
         let input = PaletteInput {
             tabs: self.palette_tabs(cx),
             commands,
             workspaces,
+            sessions,
             recent: self.recent_folders_without_workspace(),
             root: self.root(),
             category,
@@ -85,6 +87,17 @@ impl Workspace {
             },
         );
         self.show_overlay(Overlay::Palette(view), subscription, window, cx);
+    }
+
+    /// The named sessions as the switcher lists them, in display order.
+    pub(super) fn palette_sessions(&self) -> Vec<SessionRow> {
+        self.sessions
+            .iter()
+            .map(|name| SessionRow {
+                name: name.clone(),
+                current: name.eq_ignore_ascii_case(&self.current_session),
+            })
+            .collect()
     }
 
     /// Every workspace as the switcher lists it, in the order the sidebar
@@ -329,6 +342,11 @@ impl Workspace {
             PaletteAction::Screen(screen) => self.open_screen(screen, tab, window, cx),
             PaletteAction::GoToTab(id) => self.go_to_tab(id, window, cx),
             PaletteAction::SwitchWorkspace(index) => self.switch_workspace(index, window, cx),
+            PaletteAction::SwitchSession(name) => {
+                let result = self.switch_session(&name, window, cx);
+                self.report_session_result(result, window, cx);
+            }
+            PaletteAction::NewSession => self.open_new_session_dialog(window, cx),
             PaletteAction::RenameWorkspace { index, name } => {
                 self.rename_workspace(index, name, cx)
             }
@@ -594,8 +612,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let folder = workspaces::root_key(folder);
-        match workspaces::find_root(self.spaces.iter().map(|s| &s.root), &folder) {
-            Some(index) => self.switch_workspace(index, window, cx),
+        let visible = self.visible_space_indexes();
+        match workspaces::find_root(
+            visible.iter().map(|&index| &self.spaces[index].root),
+            &folder,
+        ) {
+            Some(local) => {
+                let index = visible[local];
+                self.switch_workspace(index, window, cx);
+            }
             None => self.create_workspace(None, folder, window, cx),
         }
     }

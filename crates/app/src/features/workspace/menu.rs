@@ -118,6 +118,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.in_active_session(index) {
+            return;
+        }
         let Some(space) = self.spaces.get(index) else {
             return;
         };
@@ -145,10 +148,11 @@ impl Workspace {
                                     // constructing the session and its backend.
                                     cx.spawn_in(window, async move |this, cx| {
                                         let _ = this.update_in(cx, |this, window, cx| {
-                                            if let Some(index) = this
-                                                .spaces
-                                                .iter()
-                                                .position(|space| space.name == name)
+                                            let active = this.current_session.clone();
+                                            if let Some(index) =
+                                                this.spaces.iter().position(|space| {
+                                                    space.name == name && space.in_session(&active)
+                                                })
                                             {
                                                 this.open_workspace_tab(index, kind, window, cx);
                                             }
@@ -175,7 +179,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let can_delete = self.spaces.len() >= 2;
+        let can_delete = self.in_active_session(index);
         let weak = cx.entity().downgrade();
         self.open_owned_menu(
             "workspace-menu",
@@ -381,14 +385,25 @@ impl Workspace {
         let layout = self.tab_layout;
         let current = self.current;
         let compact = self.sidebar_compact;
-        let last_active: Vec<u64> = self.spaces.iter().map(|s| s.last_active).collect();
+        let visible = self.visible_space_indexes();
+        let last_active: Vec<u64> = visible
+            .iter()
+            .map(|&index| self.spaces[index].last_active)
+            .collect();
+        let local_current = visible
+            .iter()
+            .position(|&index| index == current)
+            .unwrap_or(0);
         let names: Vec<_> = gentle_core::workspaces::chip_workspaces(
             &last_active,
-            current,
+            local_current,
             gentle_core::workspaces::CHIP_WORKSPACES,
         )
         .into_iter()
-        .map(|index| (index, self.spaces[index].name.clone()))
+        .map(|local| {
+            let index = visible[local];
+            (index, self.spaces[index].name.clone())
+        })
         .collect();
         let selected = self.selected_machine.clone();
         let shown = self.focused_pane().and_then(|pane| {
@@ -830,6 +845,9 @@ impl Workspace {
         name: &str,
         cx: &mut Context<Self>,
     ) {
+        if !self.in_active_session(index) {
+            return;
+        }
         let Some(space) = self.spaces.get_mut(index) else {
             return;
         };
@@ -856,7 +874,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if from == to || from >= self.spaces.len() {
+        if from == to || !self.in_active_session(from) || !self.in_active_session(to) {
             return;
         }
         let Some(group) = self.spaces.get(to).map(|space| space.project_group.clone()) else {
@@ -889,6 +907,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.in_active_session(from) {
+            return;
+        }
         let drawn = self.workspace_sidebar_order();
         let Some(from_at) = drawn.iter().position(|&index| index == from) else {
             return;
@@ -911,6 +932,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.in_active_session(from) {
+            return;
+        }
         let Some(space) = self.spaces.get(from) else {
             return;
         };
@@ -945,12 +969,19 @@ impl Workspace {
     /// Every member of group `name` goes back to the plain list; nothing
     /// else about the workspaces changes.
     pub(super) fn ungroup_project(&mut self, name: &str, cx: &mut Context<Self>) {
+        let visible = self.visible_space_indexes();
         gentle_core::workspaces::ungroup_project(
-            self.spaces.iter_mut().map(|space| &mut space.project_group),
+            self.spaces
+                .iter_mut()
+                .enumerate()
+                .filter(|(index, _)| visible.contains(index))
+                .map(|(_, space)| &mut space.project_group),
             &mut self.collapsed_project_groups,
             name,
         );
-        self.project_group_styles.retain(|style| style.name != name);
+        if !self.project_group_exists(name) {
+            self.project_group_styles.retain(|style| style.name != name);
+        }
         self.schedule_save(cx);
         cx.notify();
     }
@@ -1029,8 +1060,13 @@ impl Workspace {
             return;
         }
         let merging = self.project_group_exists(&to);
+        let visible = self.visible_space_indexes();
         if gentle_core::workspaces::rename_project_group(
-            self.spaces.iter_mut().map(|space| &mut space.project_group),
+            self.spaces
+                .iter_mut()
+                .enumerate()
+                .filter(|(index, _)| visible.contains(index))
+                .map(|(_, space)| &mut space.project_group),
             &mut self.collapsed_project_groups,
             &rename.name,
             &to,

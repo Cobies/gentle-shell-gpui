@@ -43,7 +43,7 @@ fn main() {
     let first = std::env::args().nth(1);
     features::diagnostics::crash::install(matches!(
         first.as_deref(),
-        Some("workspace" | "--tab" | "--device" | "--browser" | "--screen")
+        Some("workspace" | "session" | "--tab" | "--device" | "--browser" | "--screen")
             | Some(features::diagnostics::REPORT_FLAG)
     ));
     // What the diagnostics' startup steps count from.
@@ -55,6 +55,9 @@ fn main() {
         Some("workspace") => std::process::exit(workspace_cli::run(workspace_commands::parse(
             &args.collect::<Vec<_>>(),
         ))),
+        Some("session") => std::process::exit(workspace_cli::run_session(
+            workspace_commands::parse_session(&args.collect::<Vec<_>>()),
+        )),
         Some("--tab") => std::process::exit(workspace_cli::run(workspace_commands::parse_tab(
             &args.collect::<Vec<_>>(),
         ))),

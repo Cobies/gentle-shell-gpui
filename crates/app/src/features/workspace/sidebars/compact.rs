@@ -61,6 +61,7 @@ impl Workspace {
             .gap_1();
 
         let spaces = self.sidebar_spaces(cx);
+        let first_space = spaces.first().map(|space| space.index);
         let sections = self.sidebar_project_sections();
         let entries = sections.iter().flat_map(|section| {
             let members = section.visible_members(&self.collapsed_project_groups, false);
@@ -81,7 +82,9 @@ impl Workspace {
                     continue;
                 }
             };
-            let space = &spaces[index];
+            let Some(space) = Self::sidebar_space_entry(&spaces, index) else {
+                continue;
+            };
             let color = space.mark.hue();
             let tabs = self.sidebar_tabs(index, cx);
             let open = self.sidebar_space_open(index);
@@ -100,7 +103,7 @@ impl Workspace {
             let row = h_flex()
                 .id(("compact-workspace", index))
                 .relative()
-                .when(index != 0, |d| d.mt(rems(GROUP_GAP / 16.)))
+                .when(first_space != Some(index), |d| d.mt(rems(GROUP_GAP / 16.)))
                 .w(rems(TILE_WIDTH / 16.))
                 .h(rems(TILE_HEIGHT / 16.))
                 .flex_none()
@@ -370,6 +373,7 @@ impl Workspace {
             .when(can_expand, |d| {
                 d.child(self.sidebar_compact_button(true, cx))
             })
+            .child(self.compact_session_button(cx))
             .child(list)
             .child(Self::new_workspace_button(
                 "compact-new-workspace",

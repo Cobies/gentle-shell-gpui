@@ -232,30 +232,47 @@ impl Workspace {
     /// selected none shows as current: there is one selection, and the
     /// shortcuts act on it.
     pub(super) fn sidebar_spaces(&self, cx: &App) -> Vec<SpaceEntry> {
-        self.spaces
-            .iter()
-            .enumerate()
-            .map(|(index, space)| SpaceEntry {
-                index,
-                name: space.name.clone().into(),
-                mark: Mark::of(space),
-                current: index == self.current && self.selected_machine.is_none(),
-                activity: self.space_activity(space),
-                tabs: space
-                    .tabs
-                    .iter()
-                    .filter(|tab| self.tab_machine(&tab.state, cx).is_none())
-                    .count(),
+        self.visible_space_indexes()
+            .into_iter()
+            .map(|index| {
+                let space = &self.spaces[index];
+                SpaceEntry {
+                    index,
+                    name: space.name.clone().into(),
+                    mark: Mark::of(space),
+                    current: index == self.current && self.selected_machine.is_none(),
+                    activity: self.space_activity(space),
+                    tabs: space
+                        .tabs
+                        .iter()
+                        .filter(|tab| self.tab_machine(&tab.state, cx).is_none())
+                        .count(),
+                }
             })
             .collect()
     }
 
     fn sidebar_project_sections(&self) -> Vec<ProjectSection<'_>> {
+        let visible = self.visible_space_indexes();
         project_sections(
-            self.spaces
+            visible
                 .iter()
-                .map(|space| space.project_group.as_deref()),
+                .map(|&index| self.spaces[index].project_group.as_deref()),
         )
+        .into_iter()
+        .map(|section| match section {
+            ProjectSection::Workspace(local) => ProjectSection::Workspace(visible[local]),
+            ProjectSection::Group { name, members } => ProjectSection::Group {
+                name,
+                members: members.into_iter().map(|local| visible[local]).collect(),
+            },
+        })
+        .collect()
+    }
+
+    /// The active session's entry for global workspace `index`.
+    pub(super) fn sidebar_space_entry(spaces: &[SpaceEntry], index: usize) -> Option<&SpaceEntry> {
+        spaces.iter().find(|space| space.index == index)
     }
 
     fn toggle_sidebar_project(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -287,10 +304,17 @@ impl Workspace {
     ) -> AnyElement {
         let title: SharedString = name.to_string().into();
         let hover: SharedString = format!("sidebar-project-{title}").into();
-        let working = members.iter().any(|&i| spaces[i].activity.working > 0);
-        let needs_you = members.iter().any(|&i| spaces[i].activity.needs_you > 0);
+        let working = members.iter().any(|&i| {
+            Self::sidebar_space_entry(spaces, i).is_some_and(|space| space.activity.working > 0)
+        });
+        let needs_you = members.iter().any(|&i| {
+            Self::sidebar_space_entry(spaces, i).is_some_and(|space| space.activity.needs_you > 0)
+        });
         // A folded group shows the current workspace's highlight for it.
-        let holds_current = !expanded && members.iter().any(|&i| spaces[i].current);
+        let holds_current = !expanded
+            && members
+                .iter()
+                .any(|&i| Self::sidebar_space_entry(spaces, i).is_some_and(|space| space.current));
         let mark = Mark::group(name, self.project_group_style(name));
         let renaming = self.renaming_group(name);
         let add_tooltip: SharedString = language::text(cx, "workspace.group.new_workspace").into();
@@ -451,6 +475,9 @@ impl Workspace {
     /// following another machine's session list under that machine.
     /// They come in the order they are drawn ([`tab_order`]).
     pub(super) fn sidebar_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
+        if !self.in_active_session(index) {
+            return Vec::new();
+        }
         let Some(space) = self.spaces.get(index) else {
             return Vec::new();
         };
@@ -552,6 +579,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.in_active_session(space) {
+            return;
+        }
         if space != self.current {
             // Make the clicked tab the target's active one first, so only it
             // is built when the workspace opens.
@@ -575,12 +605,17 @@ impl Workspace {
 
     /// Whether the Accordion shows workspace `index`'s tabs.
     pub(super) fn sidebar_space_open(&self, index: usize) -> bool {
-        self.spaces
-            .get(index)
-            .is_some_and(|space| space.sidebar_expanded)
+        self.in_active_session(index)
+            && self
+                .spaces
+                .get(index)
+                .is_some_and(|space| space.sidebar_expanded)
     }
 
     pub(super) fn toggle_sidebar_space(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.in_active_session(index) {
+            return;
+        }
         let open = !self.sidebar_space_open(index);
         if let Some(space) = self.spaces.get_mut(index) {
             space.sidebar_expanded = open;

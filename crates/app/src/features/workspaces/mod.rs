@@ -62,6 +62,10 @@ pub struct SavedTab {
 pub struct SavedWorkspace {
     pub name: String,
     pub root: PathBuf,
+    /// The named session this workspace belongs to. Files from before
+    /// sessions load it in `default`, and saving always writes the field.
+    #[serde(default = "default_session")]
+    pub session: String,
     #[serde(default)]
     pub tabs: Vec<SavedTab>,
     #[serde(default)]
@@ -325,6 +329,12 @@ pub struct SavedState {
     pub current: usize,
     #[serde(default)]
     pub workspaces: Vec<SavedWorkspace>,
+    /// Ordered names of the sessions; every workspace's session is listed.
+    #[serde(default)]
+    pub sessions: Vec<String>,
+    /// The session the window showed last.
+    #[serde(default)]
+    pub current_session: String,
     /// The files sidebar (⌘B) was showing.
     #[serde(default = "shown")]
     pub sidebar: bool,
@@ -371,6 +381,10 @@ struct SavedStateOnDisk {
     current: usize,
     #[serde(default)]
     workspaces: Vec<SavedWorkspace>,
+    #[serde(default)]
+    sessions: Vec<String>,
+    #[serde(default)]
+    current_session: String,
     #[serde(default = "shown")]
     sidebar: bool,
     #[serde(default)]
@@ -394,11 +408,45 @@ struct SavedStateOnDisk {
 }
 
 impl From<SavedStateOnDisk> for SavedState {
-    fn from(state: SavedStateOnDisk) -> Self {
+    fn from(mut state: SavedStateOnDisk) -> Self {
+        use gentle_core::workspace_sessions::{DEFAULT_SESSION, find, label_or_default};
+
+        for workspace in &mut state.workspaces {
+            workspace.session = label_or_default(Some(workspace.session.as_str())).to_string();
+        }
+        // Trim and dedupe saving's session list case-insensitively, keeping
+        // the first spelling and order; blank labels become `default`.
+        let mut sessions: Vec<String> = Vec::new();
+        for raw in &state.sessions {
+            let label = label_or_default(Some(raw.as_str())).to_string();
+            if !label.is_empty() && find(&sessions, &label).is_none() {
+                sessions.push(label);
+            }
+        }
+        // Every workspace belongs to a listed session.
+        for workspace in &state.workspaces {
+            if find(&sessions, &workspace.session).is_none() {
+                sessions.push(workspace.session.clone());
+            }
+        }
+        if sessions.is_empty() {
+            sessions.push(DEFAULT_SESSION.to_string());
+        }
+        let raw_current = state.current_session.trim();
+        let current = if raw_current.is_empty() {
+            None
+        } else {
+            find(&sessions, raw_current)
+        }
+        .or_else(|| find(&sessions, DEFAULT_SESSION))
+        .unwrap_or(0);
+        let current_session = sessions[current].clone();
         Self {
             version: state.version,
             current: state.current,
             workspaces: state.workspaces,
+            sessions,
+            current_session,
             sidebar: state.sidebar,
             tab_layout: state.tab_layout,
             tabs_sidebar_width: state
@@ -420,6 +468,10 @@ fn shown() -> bool {
     true
 }
 
+fn default_session() -> String {
+    gentle_core::workspace_sessions::DEFAULT_SESSION.to_string()
+}
+
 fn default_sidebar_width() -> f32 {
     gentle_core::workspaces::SIDEBAR_DEFAULT_WIDTH
 }
@@ -431,6 +483,8 @@ impl Default for SavedState {
             version: 0,
             current: 0,
             workspaces: Vec::new(),
+            sessions: vec![default_session()],
+            current_session: default_session(),
             sidebar: true,
             tab_layout: TabLayout::Horizontal,
             tabs_sidebar_width: default_sidebar_width(),

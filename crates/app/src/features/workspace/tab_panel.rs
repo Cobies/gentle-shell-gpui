@@ -148,7 +148,7 @@ impl Workspace {
         else {
             return;
         };
-        if from == to || to >= self.spaces.len() {
+        if from == to || !self.in_active_session(from) || !self.in_active_session(to) {
             return;
         }
         self.finish_tab_rename(true, window, cx);
@@ -1418,8 +1418,32 @@ pub(super) mod tests {
         cx.update(|cx| {
             handle
                 .update(cx, |_, window, cx| {
+                    let mut sessions: Vec<String> = Vec::new();
+                    for space in &spaces {
+                        let label = gentle_core::workspace_sessions::label_or_default(Some(
+                            space.session.as_str(),
+                        ))
+                        .to_string();
+                        if gentle_core::workspace_sessions::find(&sessions, &label).is_none() {
+                            sessions.push(label);
+                        }
+                    }
+                    if sessions.is_empty() {
+                        sessions.push(gentle_core::workspace_sessions::DEFAULT_SESSION.to_string());
+                    }
+                    let current_session = spaces
+                        .get(current)
+                        .map(|space| {
+                            gentle_core::workspace_sessions::label_or_default(Some(
+                                space.session.as_str(),
+                            ))
+                            .to_string()
+                        })
+                        .unwrap_or_else(|| sessions[0].clone());
                     let workspace = cx.new(|cx| Workspace {
                         spaces,
+                        sessions,
+                        current_session,
                         current,
                         panes: HashMap::new(),
                         next_id: 100,

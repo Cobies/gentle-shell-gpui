@@ -35,7 +35,7 @@ fn shim_body(exe: &Path) -> String {
     // would expand a `%` in the path.
     let exe = exe.to_string_lossy().replace('%', "%%");
     format!(
-        "@echo off\r\nrem {MARKER}\r\nif \"%~1\"==\"workspace\" goto workspace\r\nif \"%~1\"==\"t\" goto tab\r\nif \"%~1\"==\"a\" goto tab\r\nstart \"\" \"{exe}\" --cwd %*\r\nexit /b %errorlevel%\r\n:workspace\r\n\"{exe}\" %*\r\nexit /b %errorlevel%\r\n:tab\r\n\"{exe}\" --tab %*\r\nexit /b %errorlevel%\r\n"
+        "@echo off\r\nrem {MARKER}\r\nif \"%~1\"==\"workspace\" goto workspace\r\nif \"%~1\"==\"session\" goto workspace\r\nif \"%~1\"==\"t\" goto tab\r\nif \"%~1\"==\"a\" goto tab\r\nstart \"\" \"{exe}\" --cwd %*\r\nexit /b %errorlevel%\r\n:workspace\r\n\"{exe}\" %*\r\nexit /b %errorlevel%\r\n:tab\r\n\"{exe}\" --tab %*\r\nexit /b %errorlevel%\r\n"
     )
 }
 
@@ -43,7 +43,7 @@ fn shim_body(exe: &Path) -> String {
 fn shim_body(exe: &Path) -> String {
     let exe = exe.to_string_lossy().replace('\'', "'\\''");
     format!(
-        "#!/bin/sh\n# {MARKER}\ncase \"$1\" in\n  workspace) exec '{exe}' \"$@\" ;;\n  t|a) exec '{exe}' --tab \"$@\" ;;\nesac\n'{exe}' --cwd \"$@\" >/dev/null 2>&1 &\n"
+        "#!/bin/sh\n# {MARKER}\ncase \"$1\" in\n  workspace|session) exec '{exe}' \"$@\" ;;\n  t|a) exec '{exe}' --tab \"$@\" ;;\nesac\n'{exe}' --cwd \"$@\" >/dev/null 2>&1 &\n"
     )
 }
 
@@ -205,7 +205,11 @@ mod tests {
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, shim_body(exe));
         assert!(body.contains("--cwd") && body.contains("Gentle Shell"));
-        assert!(body.contains("workspace") && body.contains("exit /b") == cfg!(windows));
+        assert!(
+            body.contains("workspace")
+                && body.contains("session")
+                && body.contains("exit /b") == cfg!(windows)
+        );
         assert!(is_ours(&path));
 
         // Someone else's `gsd` is never taken for ours.
@@ -254,6 +258,13 @@ mod tests {
                 "workspace\nlist\n--json\n",
                 true,
             ),
+            (
+                vec!["session", "list", "--json"],
+                "session\nlist\n--json\n",
+                true,
+            ),
+            (vec!["session", "--help"], "session\n--help\n", true),
+            (vec!["./session"], "--cwd\n./session\n", false),
             (vec!["t"], "--tab\nt\n", true),
             (vec!["a"], "--tab\na\n", true),
             (vec!["t", "foo"], "--tab\nt\nfoo\n", true),

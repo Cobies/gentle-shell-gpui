@@ -14,6 +14,15 @@ pub const HELP: &str = "Usage: gsd workspace <command>\n\
   remove <name> --force              Remove workspace (closes its tabs)\n\
   --help                             Show this help";
 
+pub const SESSION_HELP: &str = "Usage: gsd session <command>\n\
+  list [--json]                      List sessions\n\
+  current [--json]                   Show the current session\n\
+  create <name>                      Create an empty session and switch to it\n\
+  switch <name>                      Switch without stopping other agents\n\
+  rename <name> <new-name>            Rename a session\n\
+  remove <name> --force              Remove session (closes its workspaces)\n\
+  --help                             Show this help";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabKind {
@@ -32,6 +41,12 @@ pub enum Command {
     Rename { name: String, new_name: String },
     SetRoot { name: String, root: PathBuf },
     Remove { name: String, force: bool },
+    SessionList,
+    SessionCurrent,
+    SessionCreate { name: String },
+    SessionSwitch { name: String },
+    SessionRename { name: String, new_name: String },
+    SessionRemove { name: String, force: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,9 +64,17 @@ pub struct WorkspaceInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub name: String,
+    pub active: bool,
+    pub workspaces: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Output {
     Workspaces(Vec<WorkspaceInfo>),
+    Sessions(Vec<SessionInfo>),
     Message(String),
 }
 
@@ -118,6 +141,52 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     Ok(Parsed::Run { command, json })
 }
 
+pub fn parse_session(args: &[String]) -> Result<Parsed, String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (command, json) = match args.as_slice() {
+        [] | ["--help" | "-h" | "help"] => return Ok(Parsed::Help),
+        ["list"] => (Command::SessionList, false),
+        ["list", "--json"] => (Command::SessionList, true),
+        ["current"] => (Command::SessionCurrent, false),
+        ["current", "--json"] => (Command::SessionCurrent, true),
+        ["create", name] => (
+            Command::SessionCreate {
+                name: name.to_string(),
+            },
+            false,
+        ),
+        ["switch", name] => (
+            Command::SessionSwitch {
+                name: name.to_string(),
+            },
+            false,
+        ),
+        ["rename", name, new_name] => (
+            Command::SessionRename {
+                name: name.to_string(),
+                new_name: new_name.to_string(),
+            },
+            false,
+        ),
+        ["remove", name] => (
+            Command::SessionRemove {
+                name: name.to_string(),
+                force: false,
+            },
+            false,
+        ),
+        ["remove", name, "--force"] => (
+            Command::SessionRemove {
+                name: name.to_string(),
+                force: true,
+            },
+            false,
+        ),
+        _ => return Err("Invalid session command. Run gsd session --help.".into()),
+    };
+    Ok(Parsed::Run { command, json })
+}
+
 pub fn parse_tab(args: &[String]) -> Result<Parsed, String> {
     let kind = match args {
         [arg] if arg == "t" => TabKind::Terminal,
@@ -146,6 +215,17 @@ pub fn select(infos: Vec<WorkspaceInfo>, current_only: bool) -> Reply {
         return Err("No current workspace".into());
     }
     Ok(Output::Workspaces(infos))
+}
+
+pub fn select_sessions(infos: Vec<SessionInfo>, current_only: bool) -> Reply {
+    let infos: Vec<_> = infos
+        .into_iter()
+        .filter(|info| !current_only || info.active)
+        .collect();
+    if current_only && infos.is_empty() {
+        return Err("No current session".into());
+    }
+    Ok(Output::Sessions(infos))
 }
 
 #[cfg(test)]
@@ -262,5 +342,180 @@ mod tests {
             Ok(Output::Workspaces(vec![active]))
         );
         assert!(select(vec![inactive], true).is_err());
+    }
+
+    fn parse_session_words(words: &[&str]) -> Result<Parsed, String> {
+        parse_session(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn session_commands_parse_every_command_and_flag() {
+        let help = parse_session_words(&[]);
+        for words in [vec!["--help"], vec!["-h"], vec!["help"]] {
+            assert_eq!(parse_session_words(&words), help);
+        }
+        assert_eq!(parse_session_words(&["--help"]), Ok(Parsed::Help));
+        for (words, command, json) in [
+            (vec!["list"], Command::SessionList, false),
+            (vec!["list", "--json"], Command::SessionList, true),
+            (vec!["current"], Command::SessionCurrent, false),
+            (vec!["current", "--json"], Command::SessionCurrent, true),
+            (
+                vec!["create", "work"],
+                Command::SessionCreate {
+                    name: "work".into(),
+                },
+                false,
+            ),
+            (
+                vec!["switch", "work"],
+                Command::SessionSwitch {
+                    name: "work".into(),
+                },
+                false,
+            ),
+            (
+                vec!["rename", "work", "job"],
+                Command::SessionRename {
+                    name: "work".into(),
+                    new_name: "job".into(),
+                },
+                false,
+            ),
+            (
+                vec!["remove", "work"],
+                Command::SessionRemove {
+                    name: "work".into(),
+                    force: false,
+                },
+                false,
+            ),
+            (
+                vec!["remove", "work", "--force"],
+                Command::SessionRemove {
+                    name: "work".into(),
+                    force: true,
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(
+                parse_session_words(&words),
+                Ok(Parsed::Run { command, json }),
+                "{words:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_help_lists_every_command_and_flag() {
+        for needle in [
+            "Usage: gsd session <command>",
+            "list [--json]",
+            "current [--json]",
+            "create <name>",
+            "switch <name>",
+            "rename <name> <new-name>",
+            "remove <name> --force",
+            "--help",
+        ] {
+            assert!(SESSION_HELP.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn invalid_session_commands_name_the_help() {
+        for words in [
+            vec!["bogus"],
+            vec!["list", "--typo"],
+            vec!["create"],
+            vec!["create", "work", "."],
+            vec!["switch"],
+            vec!["rename", "work"],
+            vec!["remove", "work", "--typo"],
+            vec!["workspace", "list"],
+        ] {
+            assert_eq!(
+                parse_session_words(&words),
+                Err("Invalid session command. Run gsd session --help.".into()),
+                "{words:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_protocol_json_shapes_round_trip() {
+        for (command, json) in [
+            (Command::SessionList, r#"{"command":"session_list"}"#),
+            (Command::SessionCurrent, r#"{"command":"session_current"}"#),
+            (
+                Command::SessionCreate {
+                    name: "work".into(),
+                },
+                r#"{"command":"session_create","name":"work"}"#,
+            ),
+            (
+                Command::SessionSwitch {
+                    name: "work".into(),
+                },
+                r#"{"command":"session_switch","name":"work"}"#,
+            ),
+            (
+                Command::SessionRename {
+                    name: "work".into(),
+                    new_name: "job".into(),
+                },
+                r#"{"command":"session_rename","name":"work","new_name":"job"}"#,
+            ),
+            (
+                Command::SessionRemove {
+                    name: "work".into(),
+                    force: true,
+                },
+                r#"{"command":"session_remove","name":"work","force":true}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&command).unwrap(), json);
+            assert_eq!(
+                serde_json::from_str::<Command>(json).unwrap(),
+                command,
+                "{json}"
+            );
+        }
+        let output = Output::Sessions(vec![SessionInfo {
+            name: "default".into(),
+            active: true,
+            workspaces: 2,
+        }]);
+        let json =
+            r#"{"kind":"sessions","value":[{"name":"default","active":true,"workspaces":2}]}"#;
+        assert_eq!(serde_json::to_string(&output).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Output>(json).unwrap(), output);
+    }
+
+    #[test]
+    fn current_session_selects_only_the_active_session() {
+        let active = SessionInfo {
+            name: "work".into(),
+            active: true,
+            workspaces: 2,
+        };
+        let inactive = SessionInfo {
+            name: "default".into(),
+            active: false,
+            workspaces: 1,
+        };
+        assert_eq!(
+            select_sessions(vec![inactive.clone(), active.clone()], true),
+            Ok(Output::Sessions(vec![active.clone()]))
+        );
+        assert_eq!(
+            select_sessions(vec![inactive.clone(), active.clone()], false),
+            Ok(Output::Sessions(vec![inactive.clone(), active]))
+        );
+        assert_eq!(
+            select_sessions(vec![inactive], true),
+            Err("No current session".into())
+        );
     }
 }

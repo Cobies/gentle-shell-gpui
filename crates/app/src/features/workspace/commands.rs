@@ -1,6 +1,8 @@
 //! Execute typed CLI commands on the live GPUI workspace.
 
-use gentle_core::workspace_commands::{self as protocol, Command, Output, Reply, WorkspaceInfo};
+use gentle_core::workspace_commands::{
+    self as protocol, Command, Output, Reply, SessionInfo, WorkspaceInfo,
+};
 
 use super::*;
 
@@ -95,15 +97,39 @@ impl Workspace {
                         "Removal closes tabs and stops agents; use --force to confirm".into(),
                     );
                 }
-                if self.spaces.len() < 2 {
-                    return Err("Cannot remove the last workspace".into());
-                }
                 let index = self.workspace_index(&name)?;
                 self.delete_workspace(index, window, cx);
                 format!("Removed workspace '{name}' (files and conversations kept)")
             }
+            Command::SessionCreate { name } => {
+                self.create_session(&name, window, cx)?;
+                window.activate_window();
+                format!("Created session '{name}'")
+            }
+            Command::SessionSwitch { name } => {
+                self.switch_session(&name, window, cx)?;
+                window.activate_window();
+                format!("Switched to session '{}'", self.current_session)
+            }
+            Command::SessionRename { name, new_name } => {
+                self.rename_session(&name, &new_name, cx)?;
+                format!("Renamed session '{name}' to '{new_name}'")
+            }
+            Command::SessionRemove { name, force } => {
+                if !force {
+                    return Err(
+                        "Removal closes workspaces and stops agents; use --force to confirm".into(),
+                    );
+                }
+                self.delete_session(&name, window, cx)?;
+                format!("Removed session '{name}' (files and conversations kept)")
+            }
             Command::List => return protocol::select(self.workspace_infos(), false),
             Command::Current => return protocol::select(self.workspace_infos(), true),
+            Command::SessionList => return protocol::select_sessions(self.session_infos(), false),
+            Command::SessionCurrent => {
+                return protocol::select_sessions(self.session_infos(), true);
+            }
         };
         // Acknowledge only after the mutation and its snapshot have been saved.
         // The existing debounce may save the same (or newer) state later.
@@ -113,22 +139,39 @@ impl Workspace {
     }
 
     fn workspace_infos(&self) -> Vec<WorkspaceInfo> {
-        self.spaces
+        self.visible_space_indexes()
+            .into_iter()
+            .map(|index| {
+                let space = &self.spaces[index];
+                WorkspaceInfo {
+                    name: space.name.clone(),
+                    root: space.root.clone(),
+                    active: self.current == index,
+                    tabs: space.tabs.len(),
+                }
+            })
+            .collect()
+    }
+
+    fn session_infos(&self) -> Vec<SessionInfo> {
+        self.sessions
             .iter()
-            .enumerate()
-            .map(|(index, space)| WorkspaceInfo {
-                name: space.name.clone(),
-                root: space.root.clone(),
-                active: self.current == index,
-                tabs: space.tabs.len(),
+            .map(|name| SessionInfo {
+                name: name.clone(),
+                active: name.eq_ignore_ascii_case(&self.current_session),
+                workspaces: self
+                    .spaces
+                    .iter()
+                    .filter(|space| space.in_session(name))
+                    .count(),
             })
             .collect()
     }
 
     fn workspace_index(&self, name: &str) -> Result<usize, String> {
-        self.spaces
-            .iter()
-            .position(|space| space.name.eq_ignore_ascii_case(name))
+        self.visible_space_indexes()
+            .into_iter()
+            .find(|&index| self.spaces[index].name.eq_ignore_ascii_case(name))
             .ok_or_else(|| format!("Workspace '{name}' not found"))
     }
 
@@ -139,12 +182,9 @@ impl Workspace {
                     .into(),
             );
         }
-        if self
-            .spaces
-            .iter()
-            .enumerate()
-            .any(|(index, space)| Some(index) != except && space.name.eq_ignore_ascii_case(name))
-        {
+        if self.visible_space_indexes().into_iter().any(|index| {
+            Some(index) != except && self.spaces[index].name.eq_ignore_ascii_case(name)
+        }) {
             return Err(format!("Workspace '{name}' already exists"));
         }
         Ok(())
@@ -222,6 +262,172 @@ mod tests {
                     .starts_with("Change applied in Desktop, but saving failed:")
             );
             assert!(ws.floating_terminal_visible() && shell.focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn gsd_manages_sessions_and_scopes_workspaces_to_the_active_one(cx: &mut TestAppContext) {
+        if super::super::view::tests::isolated(
+            "features::workspace::commands::tests::gsd_manages_sessions_and_scopes_workspaces_to_the_active_one",
+        ) {
+            return;
+        }
+        super::super::tab_panel::tests::with_workspace(cx, vec![], 0, |ws, window, cx| {
+            let default_session = protocol::SessionInfo {
+                name: "default".into(),
+                active: true,
+                workspaces: 0,
+            };
+            assert_eq!(
+                ws.workspace_command(Command::SessionList, window, cx),
+                Ok(Output::Sessions(vec![default_session.clone()]))
+            );
+            assert_eq!(
+                ws.workspace_command(Command::SessionCurrent, window, cx),
+                Ok(Output::Sessions(vec![default_session.clone()]))
+            );
+            assert_eq!(
+                ws.workspace_command(
+                    Command::SessionCreate {
+                        name: "work".into()
+                    },
+                    window,
+                    cx
+                ),
+                Ok(Output::Message("Created session 'work'".into()))
+            );
+            assert_eq!(ws.sessions, vec!["default", "work"]);
+            assert_eq!(ws.current_session, "work");
+            assert!(ws.space().is_none());
+            assert!(
+                ws.workspace_command(
+                    Command::SessionCreate {
+                        name: "DEFAULT".into()
+                    },
+                    window,
+                    cx
+                )
+                .is_err()
+            );
+            assert!(
+                ws.workspace_command(
+                    Command::SessionSwitch {
+                        name: "missing".into()
+                    },
+                    window,
+                    cx
+                )
+                .is_err()
+            );
+
+            // `gsd workspace` creates in the active session.
+            assert_eq!(
+                ws.workspace_command(
+                    Command::Create {
+                        name: "W".into(),
+                        root: std::env::temp_dir(),
+                    },
+                    window,
+                    cx
+                ),
+                Ok(Output::Message("Created workspace 'W'".into()))
+            );
+            assert_eq!(ws.spaces.last().unwrap().session, "work");
+            assert_eq!(
+                ws.workspace_command(Command::SessionList, window, cx),
+                Ok(Output::Sessions(vec![
+                    protocol::SessionInfo {
+                        name: "default".into(),
+                        active: false,
+                        workspaces: 0,
+                    },
+                    protocol::SessionInfo {
+                        name: "work".into(),
+                        active: true,
+                        workspaces: 1,
+                    },
+                ]))
+            );
+            assert_eq!(
+                ws.workspace_command(
+                    Command::SessionSwitch {
+                        name: "DEFAULT".into()
+                    },
+                    window,
+                    cx
+                ),
+                Ok(Output::Message("Switched to session 'default'".into()))
+            );
+            assert_eq!(ws.current_session, "default");
+            assert_eq!(
+                ws.workspace_command(Command::SessionCurrent, window, cx),
+                Ok(Output::Sessions(vec![default_session]))
+            );
+            assert_eq!(
+                ws.workspace_command(
+                    Command::SessionRename {
+                        name: "work".into(),
+                        new_name: "Work".into(),
+                    },
+                    window,
+                    cx
+                ),
+                Ok(Output::Message("Renamed session 'work' to 'Work'".into()))
+            );
+            assert_eq!(ws.sessions, vec!["default", "Work"]);
+            assert_eq!(ws.spaces.last().unwrap().session, "Work");
+            assert_eq!(
+                ws.workspace_command(
+                    Command::SessionSwitch {
+                        name: "work".into()
+                    },
+                    window,
+                    cx
+                ),
+                Ok(Output::Message("Switched to session 'Work'".into()))
+            );
+            assert_eq!(ws.current_session, "Work");
+            assert_eq!(
+                ws.workspace_command(
+                    Command::SessionRemove {
+                        name: "Work".into(),
+                        force: false,
+                    },
+                    window,
+                    cx
+                ),
+                Err("Removal closes workspaces and stops agents; use --force to confirm".into())
+            );
+            assert!(ws.sessions.iter().any(|session| session == "Work"));
+            assert_eq!(
+                ws.workspace_command(
+                    Command::SessionRemove {
+                        name: "Work".into(),
+                        force: true,
+                    },
+                    window,
+                    cx
+                ),
+                Ok(Output::Message(
+                    "Removed session 'Work' (files and conversations kept)".into()
+                ))
+            );
+            assert_eq!(ws.sessions, vec!["default"]);
+            assert_eq!(ws.current_session, "default");
+            assert!(ws.spaces.is_empty());
+            assert!(
+                ws.workspace_command(
+                    Command::SessionRemove {
+                        name: "default".into(),
+                        force: true,
+                    },
+                    window,
+                    cx
+                )
+                .is_err(),
+                "the last session is refused"
+            );
+            assert_eq!(ws.sessions, vec!["default"]);
         });
     }
 

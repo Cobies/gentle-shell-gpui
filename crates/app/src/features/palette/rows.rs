@@ -211,6 +211,49 @@ impl PaletteView {
                 current: false,
             })
         }));
+        rows.extend(self.session_rows(cx));
+        rows
+    }
+
+    /// The named sessions in their display order, active marked, plus the
+    /// row that names a new one. A query filters sessions by name.
+    fn session_rows(&self, cx: &App) -> Vec<Row> {
+        let group = language::text(cx, "palette.group.sessions");
+        let mut rows: Vec<Row> = self
+            .sessions
+            .iter()
+            .filter(|session| fuzzy_score(&self.needle.lower, &session.name).is_some())
+            .map(|session| Row {
+                icon: if session.current {
+                    IconName::Check
+                } else {
+                    IconName::Layers
+                },
+                title: language::text(cx, "palette.sessions.switch").replace("{}", &session.name),
+                meta: if session.current {
+                    language::text(cx, "palette.sessions.current")
+                } else {
+                    String::new()
+                },
+                detail: String::new(),
+                group: group.clone(),
+                action: PaletteAction::SwitchSession(session.name.clone()),
+                pending: false,
+                workspace: None,
+                current: session.current,
+            })
+            .collect();
+        rows.push(Row {
+            icon: IconName::Plus,
+            title: language::text(cx, "palette.sessions.new"),
+            meta: String::new(),
+            detail: language::text(cx, "palette.sessions.new_why"),
+            group,
+            action: PaletteAction::NewSession,
+            pending: false,
+            workspace: None,
+            current: false,
+        });
         rows
     }
 
@@ -442,17 +485,20 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use super::super::{Category, PaletteAction, PaletteInput, PaletteView, WorkspaceRow};
+    use super::super::{
+        Category, PaletteAction, PaletteInput, PaletteView, SessionRow, WorkspaceRow,
+    };
     use crate::features::workspaces::TabLayout;
 
     fn workspaces(cx: &mut TestAppContext) -> (Entity<PaletteView>, &mut VisualTestContext) {
-        open(cx, Category::Workspaces, Vec::new(), Vec::new())
+        open(cx, Category::Workspaces, Vec::new(), Vec::new(), Vec::new())
     }
 
     fn open(
         cx: &mut TestAppContext,
         category: Category,
         workspaces: Vec<WorkspaceRow>,
+        sessions: Vec<SessionRow>,
         recent: Vec<PathBuf>,
     ) -> (Entity<PaletteView>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
@@ -460,6 +506,7 @@ mod tests {
             tabs: Vec::new(),
             commands: Vec::new(),
             workspaces,
+            sessions,
             recent,
             root: std::env::temp_dir(),
             category,
@@ -495,7 +542,7 @@ mod tests {
                 activity: Default::default(),
             })
             .collect();
-        let (view, cx) = open(cx, Category::Workspaces, rows, Vec::new());
+        let (view, cx) = open(cx, Category::Workspaces, rows, Vec::new(), Vec::new());
         assert_eq!(
             &titled(&view, cx)[..3],
             [
@@ -524,6 +571,7 @@ mod tests {
             cx,
             Category::Workspaces,
             vec![alpha],
+            Vec::new(),
             vec![notes.clone(), beta.clone()],
         );
         assert_eq!(
@@ -533,6 +581,7 @@ mod tests {
                 ("Browse folders…".into(), PaletteAction::OpenExplorer),
                 ("notes-app".into(), PaletteAction::OpenFolder(notes)),
                 ("beta".into(), PaletteAction::OpenFolder(beta.clone())),
+                ("New session…".into(), PaletteAction::NewSession),
             ]
         );
         assert_eq!(
@@ -541,7 +590,8 @@ mod tests {
                 "Workspaces",
                 "Workspaces",
                 "Recent folders",
-                "Recent folders"
+                "Recent folders",
+                "Sessions"
             ]
         );
 
@@ -555,16 +605,26 @@ mod tests {
             recent,
             [&("beta".to_string(), PaletteAction::OpenFolder(beta))]
         );
-        assert_eq!(rows.last().map(|(title, _)| title.as_str()), Some("beta"));
+        assert_eq!(
+            rows.iter()
+                .rfind(|(_, action)| matches!(action, PaletteAction::OpenFolder(_)))
+                .map(|(title, _)| title.as_str()),
+            Some("beta")
+        );
     }
 
     /// All keeps to the open workspaces: recent folders are a Workspaces row.
     #[gpui::test]
     fn recent_folders_stay_out_of_all(cx: &mut TestAppContext) {
+        let sessions = vec![SessionRow {
+            name: "work".into(),
+            current: true,
+        }];
         let (view, cx) = open(
             cx,
             Category::All,
             Vec::new(),
+            sessions,
             vec![PathBuf::from("/x/notes-app")],
         );
         for query in ["", "notes"] {
@@ -575,7 +635,81 @@ mod tests {
                     .any(|(_, action)| matches!(action, PaletteAction::OpenFolder(_))),
                 "query {query:?}"
             );
+            assert!(!groups(&view, cx).iter().any(|group| group == "Sessions"));
         }
+    }
+
+    /// Sessions are listed in the Workspaces category in display order, the
+    /// active one marked, followed by the new-session row; a query filters
+    /// them by name.
+    #[gpui::test]
+    fn sessions_are_listed_and_marked(cx: &mut TestAppContext) {
+        let sessions = vec![
+            SessionRow {
+                name: "default".into(),
+                current: true,
+            },
+            SessionRow {
+                name: "work".into(),
+                current: false,
+            },
+        ];
+        let (view, cx) = open(cx, Category::Workspaces, Vec::new(), sessions, Vec::new());
+        let rows = titled(&view, cx);
+        assert_eq!(
+            rows,
+            [
+                ("Browse folders…".into(), PaletteAction::OpenExplorer),
+                (
+                    "Switch session: default".into(),
+                    PaletteAction::SwitchSession("default".into())
+                ),
+                (
+                    "Switch session: work".into(),
+                    PaletteAction::SwitchSession("work".into())
+                ),
+                ("New session…".into(), PaletteAction::NewSession),
+            ]
+        );
+        let current: Vec<_> = view.read_with(cx, |this, _| {
+            this.rows
+                .iter()
+                .map(|row| (row.action.clone(), row.current))
+                .collect()
+        });
+        assert!(current.contains(&(PaletteAction::SwitchSession("default".into()), true)));
+        assert!(current.contains(&(PaletteAction::SwitchSession("work".into()), false)));
+        assert_eq!(
+            details(&view, cx, &PaletteAction::NewSession),
+            ["A separate set of workspaces, tabs and agents"]
+        );
+
+        search(&view, "work", cx);
+        let rows = titled(&view, cx);
+        assert!(
+            rows.iter()
+                .any(|(_, action)| matches!(action, PaletteAction::CreateWorkspace { .. })),
+            "the existing create-workspace row stays"
+        );
+        let sessions: Vec<_> = rows
+            .into_iter()
+            .filter(|(_, action)| {
+                matches!(
+                    action,
+                    PaletteAction::SwitchSession(_) | PaletteAction::NewSession
+                )
+            })
+            .collect();
+        assert_eq!(
+            sessions,
+            [
+                (
+                    "Switch session: work".into(),
+                    PaletteAction::SwitchSession("work".into())
+                ),
+                ("New session…".into(), PaletteAction::NewSession),
+            ]
+        );
     }
 
     fn titled(view: &Entity<PaletteView>, cx: &VisualTestContext) -> Vec<(String, PaletteAction)> {

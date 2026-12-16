@@ -68,12 +68,13 @@ impl Workspace {
         activity
     }
 
-    /// What the agents of the other workspaces do, for the workspace chip.
+    /// What the agents of the other workspaces of the active session do,
+    /// for the workspace chip.
     fn elsewhere_activity(&self) -> Activity {
         let mut total = Activity::default();
-        for (index, space) in self.spaces.iter().enumerate() {
+        for index in self.visible_space_indexes() {
             if index != self.current {
-                let activity = self.space_activity(space);
+                let activity = self.space_activity(&self.spaces[index]);
                 total.working += activity.working;
                 total.needs_you += activity.needs_you;
             }
@@ -1094,8 +1095,9 @@ impl Workspace {
                 // `activate` builds the shown tab before it is drawn.
                 None => div().into_any_element(),
             },
-            // No workspace yet: the explorer chooses the first one.
-            None if self.spaces.is_empty() => v_flex()
+            // No workspace in the active session yet: the explorer chooses
+            // the first one.
+            None if self.visible_space_indexes().is_empty() => v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -1323,6 +1325,11 @@ pub(super) mod tests {
                             Space::new("A".into(), std::env::temp_dir()),
                             Space::new("B".into(), std::env::temp_dir()),
                         ],
+                        sessions: vec![
+                            gentle_core::workspace_sessions::DEFAULT_SESSION.to_string(),
+                        ],
+                        current_session: gentle_core::workspace_sessions::DEFAULT_SESSION
+                            .to_string(),
                         current: 0,
                         panes: HashMap::new(),
                         next_id: 0,
@@ -2512,6 +2519,11 @@ exec /bin/cat >/dev/null
                     cx.new(|cx| {
                         let mut ws = Workspace {
                             spaces: vec![Space::new("A".into(), root.clone())],
+                            sessions: vec![
+                                gentle_core::workspace_sessions::DEFAULT_SESSION.to_string(),
+                            ],
+                            current_session: gentle_core::workspace_sessions::DEFAULT_SESSION
+                                .to_string(),
                             current: 0,
                             panes: HashMap::new(),
                             next_id: 1,

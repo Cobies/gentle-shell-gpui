@@ -261,6 +261,8 @@ pub fn run(
                             &command,
                             gentle_core::workspace_commands::Command::Create { .. }
                                 | gentle_core::workspace_commands::Command::Switch { .. }
+                                | gentle_core::workspace_commands::Command::SessionCreate { .. }
+                                | gentle_core::workspace_commands::Command::SessionSwitch { .. }
                         );
                         let answered = handle.update(cx, |_, window, cx| {
                             workspace.update(cx, |w, cx| w.workspace_command(command, window, cx))

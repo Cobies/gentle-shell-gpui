@@ -29,6 +29,7 @@ impl Workspace {
             .gap_px();
         list = self
             .tab_list_keys(list, cx)
+            .child(self.session_selector(cx))
             .child(self.workspace_section(cx));
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let detached = self.detached_sessions(cx);
@@ -43,7 +44,7 @@ impl Workspace {
             let rows = members
                 .iter()
                 .filter_map(|&index| {
-                    let space = &spaces[index];
+                    let space = Self::sidebar_space_entry(&spaces, index)?;
                     let tabs = self.accordion_tabs(index, cx);
                     let named = space.name.to_lowercase().contains(&query);
                     let sessions: Vec<&Detached> = detached
@@ -84,7 +85,7 @@ impl Workspace {
                 // The indent guide: a tree's, under the workspace's chevron.
                 // With other workspaces listed, a long one scrolls on its own
                 // so the headings after it stay in reach.
-                let bounded = !searching && self.spaces.len() > 1;
+                let bounded = !searching && spaces.len() > 1;
                 let mut guide = v_flex()
                     .id(("accordion-tabs", space.index))
                     .track_scroll(&self.tab_list.group_scroll(space.index))

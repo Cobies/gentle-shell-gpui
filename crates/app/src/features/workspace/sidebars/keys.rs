@@ -245,6 +245,9 @@ impl Workspace {
         let Some((space, index)) = found else {
             return;
         };
+        if !self.in_active_session(space) {
+            return;
+        }
         if space == self.current {
             self.activate(index, window, cx);
         } else {
@@ -447,11 +450,15 @@ impl Workspace {
                 (self.tab_list.rail.clone(), TabListKind::Rail, None)
             }
             // A long workspace scrolls on its own unless a search lists all.
-            TabLayout::Vertical if self.spaces.len() > 1 && !self.searching(cx) => (
-                self.tab_list.group_scroll(space),
-                TabListKind::Accordion,
-                Some(space),
-            ),
+            TabLayout::Vertical
+                if self.visible_space_indexes().len() > 1 && !self.searching(cx) =>
+            {
+                (
+                    self.tab_list.group_scroll(space),
+                    TabListKind::Accordion,
+                    Some(space),
+                )
+            }
             TabLayout::Vertical => (self.tab_list.scroll.clone(), TabListKind::Accordion, None),
             _ => return,
         };
