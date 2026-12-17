@@ -18,6 +18,10 @@ const TTL_MS: u64 = 6 * 60 * 60 * 1000;
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Store {
+    /// The repository the cached release was read from: a changed update
+    /// source never reuses an old answer.
+    #[serde(default)]
+    source: Option<String>,
     #[serde(default)]
     checked_at: u64,
     #[serde(default)]
@@ -54,10 +58,10 @@ pub(super) fn now_ms() -> u64 {
 }
 
 fn cached(store: &Store, now: u64) -> Option<&Release> {
-    store
-        .latest
-        .as_ref()
-        .filter(|_| now.saturating_sub(store.checked_at) < TTL_MS)
+    store.latest.as_ref().filter(|_| {
+        now.saturating_sub(store.checked_at) < TTL_MS
+            && store.source.as_deref() == Some(super::UPDATE_REPO)
+    })
 }
 
 /// Blocking: the startup (cached) or manual (fresh) answer.
@@ -71,6 +75,7 @@ pub(super) fn check_blocking(manual: bool, words: &Words) -> Result<Outcome, Pro
             let release = fetch_release(words)?;
             store.latest = Some(release.clone());
             store.checked_at = now;
+            store.source = Some(super::UPDATE_REPO.to_string());
             if let Some(path) = &path {
                 let _ = write_store(path, &store);
             }
@@ -95,12 +100,21 @@ mod tests {
     #[test]
     fn caches_for_six_hours() {
         let store = Store {
+            source: Some(super::super::UPDATE_REPO.to_string()),
             checked_at: 1_000,
             latest: Some(release("0.2.0")),
             skipped: None,
         };
         assert!(cached(&store, 1_000 + TTL_MS - 1).is_some());
         assert!(cached(&store, 1_000 + TTL_MS).is_none());
+        // A changed update source never reuses the cached answer.
+        let stale = Store {
+            source: Some("someone/else".to_string()),
+            checked_at: 1_000,
+            latest: Some(release("0.2.0")),
+            skipped: None,
+        };
+        assert!(cached(&stale, 1_000).is_none());
         let dir = temp_dir("store");
         let path = dir.join("app-update.json");
         write_store(&path, &store).unwrap();

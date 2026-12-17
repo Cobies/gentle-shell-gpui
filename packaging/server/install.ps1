@@ -2,7 +2,7 @@
 # 10 or 11 from the project's GitHub releases, checking its SHA-256 against
 # the release's SHA256SUMS. No administrator needed.
 #
-#   irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/Cobies/gentle-shell-gpui/main/packaging/server/install.ps1 | iex
 #
 # With options, run it as a script block:
 #
@@ -30,7 +30,7 @@ $ProgressPreference = 'SilentlyContinue'
 # Windows PowerShell 5.1 may default to TLS 1.0, which GitHub refuses.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$repo = if ($env:GENTLE_SHELL_SERVER_REPO) { $env:GENTLE_SHELL_SERVER_REPO } else { 'Gentleman-Programming/gentle-shell-gpui' }
+$repo = if ($env:GENTLE_SHELL_SERVER_REPO) { $env:GENTLE_SHELL_SERVER_REPO } else { 'Cobies/gentle-shell-gpui' }
 
 switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { $arch = 'x86_64' }

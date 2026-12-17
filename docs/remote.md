@@ -9,7 +9,7 @@ Your phone talks to one machine, the **host**, which reaches every other machine
 1. **Tailscale everywhere.** Install [Tailscale](https://tailscale.com/download) on the host, on each machine with agents and on the phone, all signed in to your account. In the admin console, turn on MagicDNS and HTTPS certificates.
 2. **The server on the host** (Gentle Shell installed and signed in there):
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.sh | sh
+   curl -fsSL https://raw.githubusercontent.com/Cobies/gentle-shell-gpui/main/packaging/server/install.sh | sh
    gentle-shell-server install --tailnet --web   # starts with the machine, reachable on the tailnet, phone access on
    ```
    On Linux, keep it running while you're logged out: `sudo loginctl enable-linger $USER`.
@@ -33,7 +33,7 @@ Paste this into Gentle Shell (or any coding agent with a shell) on the computer 
 
 ```text
 Set up Gentle Shell's remote and phone access for me, following
-https://github.com/Gentleman-Programming/gentle-shell-gpui/blob/main/docs/remote.md
+https://github.com/Cobies/gentle-shell-gpui/blob/main/docs/remote.md
 (read "Quick start", "Make host", "Phone access" and "Setting up a server" first).
 
 1. Ask me which machine should be the host (always on) and how you reach it
@@ -491,13 +491,13 @@ A remote tab shows its conversation, and its Git when that machine's server runs
 On the machine, as the account the agents should run as:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Cobies/gentle-shell-gpui/main/packaging/server/install.sh | sh
 gentle-shell-server install                 # starts with the machine (systemd user unit, launchd agent or Run key)
 gentle-shell-server install --tailnet       # same, also listening on Tailscale
 gentle-shell-server status                  # lists its sessions, and whether it serves the phone
 ```
 
-Windows: `irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.ps1 | iex`. Gentle Shell and its sign-ins must be set up on that machine: the server starts agents the way the app does (`$GENTLE_SHELL_BIN`, the self-contained install, else `gentle-shell` on the login PATH).
+Windows: `irm https://raw.githubusercontent.com/Cobies/gentle-shell-gpui/main/packaging/server/install.ps1 | iex`. Gentle Shell and its sign-ins must be set up on that machine: the server starts agents the way the app does (`$GENTLE_SHELL_BIN`, the self-contained install, else `gentle-shell` on the login PATH).
 
 Then in the app: Configuration → Remote access → Machines → **Add a machine** → `ssh://user@host` or `tailscale://host` → **Add**.
 

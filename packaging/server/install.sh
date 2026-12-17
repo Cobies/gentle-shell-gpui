@@ -3,7 +3,7 @@
 # (any distribution: the binary is static) or macOS, from the project's
 # GitHub releases, checking its SHA-256 against the release's SHA256SUMS.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Cobies/gentle-shell-gpui/main/packaging/server/install.sh | sh
 #   curl -fsSL …/install.sh | sh -s -- --service -- --tailnet
 #
 # Options:
@@ -19,7 +19,7 @@
 # GENTLE_SHELL_SERVER_BASE_URL (where the release files are, for a mirror).
 set -eu
 
-repo="${GENTLE_SHELL_SERVER_REPO:-Gentleman-Programming/gentle-shell-gpui}"
+repo="${GENTLE_SHELL_SERVER_REPO:-Cobies/gentle-shell-gpui}"
 version=""
 prefix="${HOME:-}/.local/bin"
 service=0
