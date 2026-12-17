@@ -83,12 +83,15 @@ impl Workspace {
     /// which opens Configuration on Remote access.
     fn render_host_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let address = crate::features::remote::listening(cx)?;
+        let label = language::text(cx, "workspace.remote.host_chip");
         let tip: SharedString = language::text(cx, "workspace.remote.host_tip")
             .replace("{}", &address.to_string())
             .into();
         Some(
             div()
                 .id("remote-host-chip")
+                .role(Role::Button)
+                .aria_label(label.clone())
                 .debug_selector(|| "remote-host-chip".into())
                 .flex_none()
                 .cursor_pointer()
@@ -96,10 +99,8 @@ impl Workspace {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, window, cx| this.open_remote_access(window, cx)))
-                .child(ui::chip(
-                    language::text(cx, "workspace.remote.host_chip"),
-                    ui::info(),
-                ))
+                .child(ui::chip(label, ui::info()))
+                .test_support()
                 .into_any_element(),
         )
     }
@@ -538,6 +539,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::behind_screen(Self::on_new_terminal_pane)))
             .on_action(cx.listener(Self::on_close_pane))
             .on_action(cx.listener(Self::behind_screen(Self::on_reopen_closed)))
+            .on_action(cx.listener(Self::behind_screen(Self::on_continue_last_session)))
             .on_action(cx.listener(Self::behind_screen(Self::on_focus_next_pane)))
             .on_action(cx.listener(Self::behind_screen(Self::on_focus_prev_pane)))
             .on_action(cx.listener(Self::behind_screen(Self::on_toggle_sidebar)))
@@ -739,6 +741,8 @@ impl Render for Workspace {
                                             d.child(
                                                 div()
                                                     .id("app-update-pill")
+                                                    .role(Role::Button)
+                                                    .aria_label(label.clone())
                                                     .cursor_pointer()
                                                     .hover(|s| s.opacity(0.8))
                                                     .tooltip(move |window, cx| {
@@ -750,7 +754,8 @@ impl Render for Workspace {
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.open_app_updates(window, cx)
                                                     }))
-                                                    .child(ui::chip(label, ui::accent())),
+                                                    .child(ui::chip(label, ui::accent()))
+                                                    .test_support(),
                                             )
                                         },
                                     )
@@ -802,15 +807,15 @@ impl Render for Workspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::SquareTerminal))
-                                            .tooltip(ui::with_action_keys(
-                                                &language::text(
+                                            .action_tooltip(
+                                                language::text(
                                                     cx,
                                                     "workspace.floating_terminal.open",
                                                 ),
                                                 &ToggleFloatingTerminal,
                                                 None,
                                                 cx,
-                                            ))
+                                            )
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.on_toggle_floating_terminal(
                                                     &ToggleFloatingTerminal,
@@ -824,12 +829,12 @@ impl Render for Workspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Command))
-                                            .tooltip(ui::with_action_keys(
-                                                &language::text(cx, "workspace.palette.commands"),
+                                            .action_tooltip(
+                                                language::text(cx, "workspace.palette.commands"),
                                                 &OpenPalette,
                                                 None,
                                                 cx,
-                                            ))
+                                            )
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.on_open_palette(&OpenPalette, window, cx)
                                             })),
@@ -853,8 +858,8 @@ impl Render for Workspace {
                                                         IconName::PanelRightOpen
                                                     },
                                                 ))
-                                                .tooltip(ui::with_action_keys(
-                                                    &language::text(
+                                                .action_tooltip(
+                                                    language::text(
                                                         cx,
                                                         if self.sidebar_visible
                                                             && !self.files_sidebar_motion.suspended
@@ -867,7 +872,7 @@ impl Render for Workspace {
                                                     &ToggleSidebar,
                                                     None,
                                                     cx,
-                                                ))
+                                                )
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.request_sidebar(window, cx)
                                                 })),
@@ -1273,9 +1278,9 @@ pub(super) mod tests {
             ))),
             ..Default::default()
         };
-        let (window, _) = cx
-            .update(|cx| gpui_kit::open_window(options, cx, |_, _| workspace.clone()))
-            .unwrap();
+        let content = workspace.clone();
+        let opening = cx.update(|cx| gpui_kit::open_window(options, cx, move |_, _| content));
+        let (window, _) = cx.foreground_executor().block_test(opening).unwrap();
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.update(|window, _| window.set_rem_size(px(16. * scale)));
         cx.run_until_parked();
@@ -1543,15 +1548,14 @@ pub(super) mod tests {
             ))),
             ..Default::default()
         };
-        let (window, _) = cx
-            .update(|cx| {
-                let probe = DragProbe {
-                    workspace: workspace.clone(),
-                    downs: downs.clone(),
-                };
-                gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| probe))
-            })
-            .unwrap();
+        let opening = cx.update(|cx| {
+            let probe = DragProbe {
+                workspace: workspace.clone(),
+                downs: downs.clone(),
+            };
+            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| probe))
+        });
+        let (window, _) = cx.foreground_executor().block_test(opening).unwrap();
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.update(|window, cx| {
             cx.set_reduce_motion(true);

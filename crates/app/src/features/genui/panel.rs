@@ -1083,6 +1083,8 @@ impl PanelView {
                     .cursor_pointer()
                     .text_color(ui::faint())
                     .hover(|d| d.text_color(ui::muted()))
+                    .role(Role::Button)
+                    .aria_label(note_placeholder.clone())
                     .child(note_placeholder)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.note_input(window, cx);
@@ -1091,6 +1093,7 @@ impl PanelView {
                         }
                         cx.notify();
                     }))
+                    .test_support()
                     .into_any_element(),
             })
             .when_some(

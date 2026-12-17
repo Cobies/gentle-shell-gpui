@@ -55,6 +55,7 @@ mod badge;
 mod browser_pane;
 mod closed;
 mod commands;
+mod continue_last;
 mod floating_terminal;
 pub(crate) mod last_tab;
 mod layout;
@@ -113,6 +114,7 @@ actions!(
         NewTerminalPane,
         ClosePane,
         ReopenClosed,
+        ContinueLastSession,
         FocusNextPane,
         FocusPrevPane,
         ToggleSidebar,
@@ -437,8 +439,18 @@ impl Tab {
     }
 }
 
+/// A per-space identity that survives reordering and renaming while the app
+/// runs; tabs, panes and menus that look a workspace up later compare it.
+static NEXT_SPACE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_space_id() -> u64 {
+    NEXT_SPACE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// One named workspace.
 struct Space {
+    /// Stable while the app runs, across reorder and rename; not saved.
+    id: u64,
     name: String,
     root: PathBuf,
     /// The named session this workspace belongs to.
@@ -459,6 +471,7 @@ struct Space {
 impl Space {
     fn new(name: String, root: PathBuf) -> Self {
         Self {
+            id: next_space_id(),
             name,
             root,
             session: gentle_core::workspace_sessions::DEFAULT_SESSION.to_string(),
@@ -786,6 +799,7 @@ impl Workspace {
             .map(|w| {
                 restored.push((w.tabs, w.active_tab));
                 Space {
+                    id: next_space_id(),
                     name: w.name,
                     root: w.root,
                     session: w.session,
