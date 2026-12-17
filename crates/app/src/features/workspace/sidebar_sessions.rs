@@ -1,8 +1,10 @@
 //! The Sessions panel at the top of the accordion navigator, above
-//! Workspaces: every named session (the herdr-style workspace sets) as a
-//! row, the active one marked with the accent dot, clicking another one
-//! switches to it and "+ new" opens the new-session dialog. The full menu
-//! (new, rename, delete) stays in the selector at the bottom of the sidebar.
+//! Workspaces: every visible named session (the herdr-style workspace sets)
+//! as a row, the active one marked with the accent dot, clicking another
+//! one switches to it, "+ new" opens the new-session dialog and the × in a
+//! row hides that session from the panel, the selector list and `session
+//! list` (its workspaces and agents stay saved and alive; the selector menu
+//! lists hidden ones with an Eye icon to bring them back).
 
 use crate::shared::button::ActionButton;
 
@@ -16,6 +18,7 @@ impl Workspace {
         let new_tip = language::text(cx, "workspace.session.menu.new");
         let switch_tip: SharedString =
             language::text(cx, "workspace.session.selector.tooltip").into();
+        let hide_tip: SharedString = language::text(cx, "workspace.session.hide_tip").into();
         let header = h_flex()
             .px_2()
             .pt_2()
@@ -36,9 +39,18 @@ impl Workspace {
                         this.open_new_session_dialog(window, cx);
                     })),
             );
+        let visible: Vec<String> = self.visible_sessions().into_iter().cloned().collect();
+        let can_hide = visible.len() > 1;
         let mut list = v_flex().flex_none().gap_px().px_2();
-        for (index, name) in self.sessions.iter().enumerate() {
-            list = list.child(self.sidebar_session_row(index, name, switch_tip.clone(), cx));
+        for (index, name) in visible.iter().enumerate() {
+            list = list.child(self.sidebar_session_row(
+                index,
+                name,
+                can_hide,
+                switch_tip.clone(),
+                hide_tip.clone(),
+                cx,
+            ));
         }
         v_flex()
             .id("sidebar-sessions")
@@ -50,14 +62,16 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One named session: accent dot and bright name when it is the shown
-    /// session, a faint ring and muted name otherwise, with its workspace
-    /// count on the right. Clicking switches to it.
+    /// One visible named session: accent dot and bright name when it is the
+    /// shown session, a faint ring and muted name otherwise, with its
+    /// workspace count and a hide × on the right. Clicking switches to it.
     fn sidebar_session_row(
         &self,
         index: usize,
         name: &str,
+        can_hide: bool,
         tip: SharedString,
+        hide_tip: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = name.eq_ignore_ascii_case(&self.current_session);
@@ -71,6 +85,9 @@ impl Workspace {
         let label: SharedString = name.to_string().into();
         let count: SharedString = workspaces.to_string().into();
         let target = name.to_string();
+        let hide_name = name.to_string();
+        let hide_id = format!("sidebar-session-hide-{index}");
+        let hide_debug = hide_id.clone();
         let dot = div()
             .flex_none()
             .size(rems(6. / 16.))
@@ -82,7 +99,7 @@ impl Workspace {
         } else {
             dot
         };
-        h_flex()
+        let mut row = h_flex()
             .id(SharedString::from(row_id))
             .debug_selector(move || debug.clone())
             .relative()
@@ -131,8 +148,32 @@ impl Workspace {
                     .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
                     .text_color(ui::faint())
                     .child(count),
-            )
-            .into_any_element()
+            );
+        if can_hide {
+            row = row.child(
+                div()
+                    .id(SharedString::from(hide_id))
+                    .debug_selector(move || hide_debug.clone())
+                    .flex_none()
+                    .size(rems(18. / 16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .text_color(ui::faint())
+                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .tooltip(move |window, cx| Tooltip::new(hide_tip.clone()).build(window, cx))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let name = hide_name.clone();
+                        let result = this.hide_session(&name, window, cx);
+                        this.report_session_result(result, window, cx);
+                    }))
+                    .child(Icon::new(IconName::X).xsmall()),
+            );
+        }
+        row.into_any_element()
     }
 }
 
@@ -245,5 +286,54 @@ mod tests {
         click(&mut cx, "sidebar-sessions-new");
         let dialog = cx.update(|window, cx| window.has_active_dialog(cx));
         assert!(dialog, "+ new opens the new-session dialog");
+    }
+
+    /// S4: hiding a session removes it from the panel (and the selector
+    /// list), hiding the shown one switches to another visible session, the
+    /// last visible one is refused, and showing brings it back.
+    #[gpui::test]
+    fn hiding_a_session_removes_it_and_showing_brings_it_back(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = two_sessions(cx);
+
+        // Hide the inactive session: it leaves the panel, nothing switches.
+        click(&mut cx, "sidebar-session-hide-1");
+        workspace.read_with(&cx, |ws, _| {
+            assert_eq!(ws.hidden_sessions, ["work"]);
+            assert_eq!(ws.current_session, "default");
+            assert_eq!(ws.visible_sessions(), vec!["default"]);
+        });
+        assert!(cx.debug_bounds("sidebar-session-1").is_none());
+        assert!(
+            cx.debug_bounds("sidebar-session-hide-0").is_none(),
+            "the last visible session offers no hide button"
+        );
+
+        // Showing it brings it back as the shown session.
+        let shown = cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.show_session("work", window, cx))
+        });
+        assert!(shown.is_ok(), "{shown:?}");
+        draw(&mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            assert!(ws.hidden_sessions.is_empty());
+            assert_eq!(ws.current_session, "work");
+        });
+        assert!(cx.debug_bounds("sidebar-session-active-1").is_some());
+
+        // Hiding the shown session switches to the other visible one.
+        click(&mut cx, "sidebar-session-hide-1");
+        workspace.read_with(&cx, |ws, _| {
+            assert_eq!(ws.hidden_sessions, ["work"]);
+            assert_eq!(ws.current_session, "default");
+            assert_eq!(ws.visible_sessions(), vec!["default"]);
+        });
+        // The last visible session can't be hidden.
+        let refused = cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.hide_session("default", window, cx))
+        });
+        assert!(refused.is_err(), "the last visible session stays");
+        workspace.read_with(&cx, |ws, _| {
+            assert_eq!(ws.visible_sessions(), vec!["default"]);
+        });
     }
 }

@@ -91,8 +91,15 @@ impl Workspace {
     ) {
         let weak = cx.entity().downgrade();
         let current = self.current_session.clone();
-        let sessions = self.sessions.clone();
-        let can_delete = sessions.len() > 1;
+        let sessions: Vec<String> = self.visible_sessions().into_iter().cloned().collect();
+        let hidden: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|name| gentle_core::workspace_sessions::is_hidden(&self.hidden_sessions, name))
+            .cloned()
+            .collect();
+        let can_delete = self.sessions.len() > 1;
+        let can_hide = sessions.len() > 1;
         self.open_owned_menu(
             "workspace-session-menu",
             position,
@@ -115,11 +122,31 @@ impl Workspace {
                             }),
                     );
                 }
+                if !hidden.is_empty() {
+                    for label in hidden {
+                        let weak = weak.clone();
+                        let name = label.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .icon(Icon::new(IconName::Eye))
+                                .on_click(move |_, window, cx| {
+                                    let name = name.clone();
+                                    let _ = weak.update(cx, |this, cx| {
+                                        let result = this.show_session(&name, window, cx);
+                                        this.report_session_result(result, window, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu = menu.separator();
+                }
                 let new = weak.clone();
                 let rename = weak.clone();
                 let delete = weak.clone();
+                let hide = weak.clone();
                 let rename_name = current.clone();
                 let delete_name = current.clone();
+                let hide_name = current.clone();
                 menu.separator()
                     .item(
                         PopupMenuItem::new(language::text(cx, "workspace.session.menu.new"))
@@ -151,6 +178,19 @@ impl Workspace {
                                 let _ = delete.update(cx, |this, cx| {
                                     this.close_menu(window, cx);
                                     this.confirm_delete_session(name, window, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(language::text(cx, "workspace.session.menu.hide"))
+                            .icon(Icon::new(IconName::EyeOff))
+                            .disabled(!can_hide)
+                            .on_click(move |_, window, cx| {
+                                let name = hide_name.clone();
+                                let _ = hide.update(cx, |this, cx| {
+                                    this.close_menu(window, cx);
+                                    let result = this.hide_session(&name, window, cx);
+                                    this.report_session_result(result, window, cx);
                                 });
                             }),
                     )

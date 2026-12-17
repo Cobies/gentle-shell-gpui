@@ -335,6 +335,10 @@ pub struct SavedState {
     /// The session the window showed last.
     #[serde(default)]
     pub current_session: String,
+    /// Sessions kept out of the sidebar and its selector list (hidden for
+    /// privacy); every name is one of `sessions` and never `current_session`.
+    #[serde(default)]
+    pub hidden_sessions: Vec<String>,
     /// The files sidebar (⌘B) was showing.
     #[serde(default = "shown")]
     pub sidebar: bool,
@@ -385,6 +389,8 @@ struct SavedStateOnDisk {
     sessions: Vec<String>,
     #[serde(default)]
     current_session: String,
+    #[serde(default)]
+    hidden_sessions: Vec<String>,
     #[serde(default = "shown")]
     sidebar: bool,
     #[serde(default)]
@@ -441,12 +447,18 @@ impl From<SavedStateOnDisk> for SavedState {
         .or_else(|| find(&sessions, DEFAULT_SESSION))
         .unwrap_or(0);
         let current_session = sessions[current].clone();
+        let hidden_sessions = gentle_core::workspace_sessions::normalize_hidden(
+            &state.hidden_sessions,
+            &sessions,
+            &current_session,
+        );
         Self {
             version: state.version,
             current: state.current,
             workspaces: state.workspaces,
             sessions,
             current_session,
+            hidden_sessions,
             sidebar: state.sidebar,
             tab_layout: state.tab_layout,
             tabs_sidebar_width: state
@@ -485,6 +497,7 @@ impl Default for SavedState {
             workspaces: Vec::new(),
             sessions: vec![default_session()],
             current_session: default_session(),
+            hidden_sessions: Vec::new(),
             sidebar: true,
             tab_layout: TabLayout::Horizontal,
             tabs_sidebar_width: default_sidebar_width(),

@@ -156,6 +156,7 @@ impl Workspace {
     fn session_infos(&self) -> Vec<SessionInfo> {
         self.sessions
             .iter()
+            .filter(|name| !gentle_core::workspace_sessions::is_hidden(&self.hidden_sessions, name))
             .map(|name| SessionInfo {
                 name: name.clone(),
                 active: name.eq_ignore_ascii_case(&self.current_session),

@@ -601,6 +601,9 @@ pub struct Workspace {
     sessions: Vec<String>,
     /// The session whose workspaces the window shows.
     current_session: String,
+    /// Sessions kept out of the sidebar and selector list (hidden for
+    /// privacy); every name is one of `sessions` and never `current_session`.
+    hidden_sessions: Vec<String>,
     /// Global index into `spaces`, or `spaces.len()` when the active session
     /// has no workspaces.
     current: usize,
@@ -775,6 +778,7 @@ impl Workspace {
         let layout_profiles = LayoutProfiles::from_saved(&saved);
         let presentation = layout_profiles.current().clone();
         let (sessions, current_session, current) = restore_sessions(&mut saved);
+        let hidden_sessions = saved.hidden_sessions.clone();
         let mut restored = Vec::new();
         let spaces: Vec<Space> = saved
             .workspaces
@@ -887,6 +891,7 @@ impl Workspace {
             spaces,
             sessions,
             current_session,
+            hidden_sessions,
             current,
             panes: HashMap::new(),
             next_id: 0,

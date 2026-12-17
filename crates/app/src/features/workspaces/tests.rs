@@ -37,6 +37,7 @@ fn sample() -> SavedState {
         current: 1,
         sessions: vec!["default".into()],
         current_session: "default".into(),
+        hidden_sessions: Vec::new(),
         workspaces: vec![
             SavedWorkspace {
                 name: "Default".into(),
@@ -135,6 +136,31 @@ fn unknown_badge_values_read_as_unset() {
     // A workspace without a chosen badge doesn't write one.
     let plain = serde_json::to_value(&state.workspaces[0]).unwrap();
     assert!(plain.get("badge").is_none());
+}
+
+/// Hidden sessions round-trip, and a file that hides an unknown name or the
+/// shown session loads cleaned.
+#[test]
+fn hidden_sessions_round_trip_and_never_hold_the_current() {
+    let mut state = sample();
+    state.sessions = vec!["default".into(), "work".into()];
+    state.hidden_sessions = vec!["work".into()];
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(json["hidden_sessions"], serde_json::json!(["work"]));
+    let back: SavedState = serde_json::from_value(json).unwrap();
+    assert_eq!(back.hidden_sessions, vec!["work".to_string()]);
+
+    let dirty = serde_json::json!({
+        "workspaces": [],
+        "sessions": ["default", "work"],
+        "current_session": "default",
+        "hidden_sessions": ["WORK", "default", "ghost", "work"]
+    });
+    let state: SavedState = serde_json::from_value(dirty).unwrap();
+    assert_eq!(state.hidden_sessions, vec!["work".to_string()]);
+    // A file from before hiding loads with nothing hidden.
+    let old: SavedState = serde_json::from_str(r#"{"workspaces":[]}"#).unwrap();
+    assert!(old.hidden_sessions.is_empty());
 }
 
 #[test]

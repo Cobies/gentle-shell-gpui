@@ -1645,6 +1645,7 @@ mod tests {
                     spaces: vec![Space::new("Pages".into(), root)],
                     sessions: vec![gentle_core::workspace_sessions::DEFAULT_SESSION.to_string()],
                     current_session: gentle_core::workspace_sessions::DEFAULT_SESSION.to_string(),
+                    hidden_sessions: Vec::new(),
                     current: 0,
                     panes: HashMap::new(),
                     next_id: 1,

@@ -57,6 +57,11 @@ pub(super) fn restore_sessions(saved: &mut SavedState) -> (Vec<String>, String, 
     };
     saved.sessions = sessions.clone();
     saved.current_session = current_session.clone();
+    saved.hidden_sessions = gentle_core::workspace_sessions::normalize_hidden(
+        &saved.hidden_sessions,
+        &sessions,
+        &current_session,
+    );
     (sessions, current_session, current)
 }
 
@@ -677,6 +682,80 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The sessions shown in the Sessions panel, the selector list and
+    /// `session list`: every session except the hidden ones.
+    pub(super) fn visible_sessions(&self) -> Vec<&String> {
+        self.sessions
+            .iter()
+            .filter(|name| !gentle_core::workspace_sessions::is_hidden(&self.hidden_sessions, name))
+            .collect()
+    }
+
+    /// Hide session `label` from the sidebar and its selector list, keeping
+    /// its workspaces, tabs and agents saved and alive. Hiding the shown
+    /// session switches to another visible session; the last visible one
+    /// cannot be hidden.
+    pub(super) fn hide_session(
+        &mut self,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use gentle_core::workspace_sessions::{find, is_hidden};
+        let Some(index) = find(&self.sessions, label) else {
+            return Err(
+                language::text(cx, "workspace.session.error.not_found").replace("{}", label)
+            );
+        };
+        let name = self.sessions[index].clone();
+        if is_hidden(&self.hidden_sessions, &name) {
+            return Ok(());
+        }
+        if name.eq_ignore_ascii_case(&self.current_session) {
+            let next = self
+                .sessions
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .find(|(_, other)| !is_hidden(&self.hidden_sessions, other))
+                .map(|(i, _)| i);
+            let Some(next) = next else {
+                return Err(language::text(cx, "workspace.session.error.last_visible"));
+            };
+            let next_label = self.sessions[next].clone();
+            self.switch_session(&next_label, window, cx)?;
+        }
+        if !is_hidden(&self.hidden_sessions, &name) {
+            self.hidden_sessions.push(name);
+        }
+        self.schedule_save(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Bring a hidden session back: it leaves the hidden list and becomes
+    /// the shown session again.
+    pub(super) fn show_session(
+        &mut self,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use gentle_core::workspace_sessions::find;
+        let Some(index) = find(&self.sessions, label) else {
+            return Err(
+                language::text(cx, "workspace.session.error.not_found").replace("{}", label)
+            );
+        };
+        let name = self.sessions[index].clone();
+        self.hidden_sessions
+            .retain(|entry| !entry.eq_ignore_ascii_case(&name));
+        self.switch_session(&name, window, cx)?;
+        self.schedule_save(cx);
+        cx.notify();
+        Ok(())
+    }
+
     /// Switch the visible workspace set to the session named `label`.
     /// Unknown names and the already-active session are errors/no-ops; on a
     /// change the other session's panes and agents stay alive untouched, and
@@ -775,6 +854,11 @@ impl Workspace {
         if self.current_session.eq_ignore_ascii_case(&previous) {
             self.current_session = new.to_string();
         }
+        for hidden in &mut self.hidden_sessions {
+            if hidden.eq_ignore_ascii_case(&previous) {
+                *hidden = new.to_string();
+            }
+        }
         self.schedule_save(cx);
         cx.notify();
         Ok(())
@@ -811,6 +895,8 @@ impl Workspace {
             self.switch_session(&next_label, window, cx)?;
         }
         self.sessions.remove(index);
+        self.hidden_sessions
+            .retain(|entry| !entry.eq_ignore_ascii_case(&label));
         let current_was_sentinel = self.current >= self.spaces.len();
         let removed: Vec<usize> = self
             .spaces

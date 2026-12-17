@@ -30,6 +30,34 @@ pub fn find(sessions: &[String], wanted: &str) -> Option<usize> {
         .position(|name| name.trim().eq_ignore_ascii_case(wanted))
 }
 
+/// Whether `name` is one of the hidden sessions (case-insensitive, trimmed).
+pub fn is_hidden(hidden: &[String], name: &str) -> bool {
+    hidden
+        .iter()
+        .any(|entry| entry.trim().eq_ignore_ascii_case(name.trim()))
+}
+
+/// The hidden list cleaned against the known sessions: canonical spelling,
+/// each once, and never the shown session (the window always shows it).
+pub fn normalize_hidden(hidden: &[String], sessions: &[String], current: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let current = current.trim();
+    for raw in hidden {
+        let name = raw.trim();
+        if name.is_empty() || name.eq_ignore_ascii_case(current) {
+            continue;
+        }
+        let Some(index) = find(sessions, name) else {
+            continue;
+        };
+        let canonical = sessions[index].clone();
+        if !is_hidden(&out, &canonical) {
+            out.push(canonical);
+        }
+    }
+    out
+}
+
 /// `wanted` trimmed, or `wanted 2`, `wanted 3`… when taken case-insensitively;
 /// a blank `wanted` names it `session`.
 pub fn unique_name(wanted: &str, existing: &[String]) -> String {
@@ -143,6 +171,25 @@ mod tests {
             session_indexes(std::iter::empty(), "default"),
             Vec::<usize>::new()
         );
+    }
+
+    #[test]
+    fn hidden_sessions_keep_known_names_once_never_the_current() {
+        let sessions: Vec<String> = ["default", "work", "personal"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let hidden: Vec<String> = ["WORK", "default", "ghost", "work", " personal ", ""]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            normalize_hidden(&hidden, &sessions, "default"),
+            vec!["work".to_string(), "personal".to_string()]
+        );
+        assert!(is_hidden(&hidden, "Work"));
+        assert!(!is_hidden(&hidden, "other"));
+        assert!(!normalize_hidden(&hidden, &sessions, "WORK").contains(&"work".to_string()));
     }
 
     #[test]
