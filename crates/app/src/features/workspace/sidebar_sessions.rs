@@ -11,14 +11,33 @@ use crate::shared::button::ActionButton;
 use super::*;
 
 impl Workspace {
+    /// Fold or unfold the Sessions panel above Workspaces; the sessions keep
+    /// their panes and agents running while folded.
+    pub(super) fn toggle_sessions_panel(&mut self, cx: &mut Context<Self>) {
+        self.sessions_collapsed = !self.sessions_collapsed;
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
     /// The Sessions panel at the top of the accordion sidebar.
     pub(super) fn sessions_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let collapsed = self.sessions_collapsed;
         let heading = ui::section_label(language::text(cx, "sessions.title"));
         let new_label = language::text(cx, "sessions.sidebar.new");
         let new_tip = language::text(cx, "workspace.session.menu.new");
         let switch_tip: SharedString =
             language::text(cx, "workspace.session.selector.tooltip").into();
         let hide_tip: SharedString = language::text(cx, "workspace.session.hide_tip").into();
+        let toggle_tip: SharedString = language::text(
+            cx,
+            if collapsed {
+                "sessions.sidebar.expand_tip"
+            } else {
+                "sessions.sidebar.collapse_tip"
+            },
+        )
+        .into();
+        let current_name: SharedString = self.current_session.clone().into();
         let header = h_flex()
             .px_2()
             .pt_2()
@@ -27,7 +46,40 @@ impl Workspace {
             .justify_between()
             .gap_1()
             .min_w_0()
-            .child(heading)
+            .child(
+                h_flex()
+                    .id("sidebar-sessions-toggle")
+                    .debug_selector(|| "sidebar-sessions-toggle".into())
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(ui::surface_hover()))
+                    .tooltip(move |window, cx| Tooltip::new(toggle_tip.clone()).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sessions_panel(cx)))
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .xsmall()
+                        .text_color(ui::faint()),
+                    )
+                    .child(heading)
+                    .when(collapsed, |d| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
+                                .text_color(ui::muted())
+                                .child(current_name),
+                        )
+                    }),
+            )
             .child(
                 ActionButton::new("sidebar-sessions-new")
                     .ghost()
@@ -58,7 +110,7 @@ impl Workspace {
             .flex_none()
             .gap_px()
             .child(header)
-            .child(list)
+            .when(!collapsed, |d| d.child(list))
             .into_any_element()
     }
 
@@ -286,6 +338,44 @@ mod tests {
         click(&mut cx, "sidebar-sessions-new");
         let dialog = cx.update(|window, cx| window.has_active_dialog(cx));
         assert!(dialog, "+ new opens the new-session dialog");
+    }
+
+    /// S7: the panel folds to its header, keeping the shown session name,
+    /// "+ new" and the Workspaces list below; unfolding brings the rows back.
+    #[gpui::test]
+    fn sessions_panel_folds_and_unfolds_above_workspaces(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = two_sessions(cx);
+        click(&mut cx, "sidebar-sessions-toggle");
+        workspace.read_with(&cx, |ws, _| assert!(ws.sessions_collapsed));
+        assert!(cx.debug_bounds("sidebar-session-0").is_none());
+        assert!(cx.debug_bounds("sidebar-sessions-new").is_some());
+        assert!(
+            cx.debug_bounds("sidebar-sessions-toggle").is_some(),
+            "the header stays to unfold it"
+        );
+        let panel = top(&mut cx, "sidebar-sessions");
+        let workspaces = top(&mut cx, "sidebar-workspaces");
+        assert!(
+            panel < workspaces,
+            "folded, Sessions still sits above Workspaces"
+        );
+
+        // Switching sessions while folded keeps them working in background.
+        cx.update(|window, cx| {
+            workspace
+                .update(cx, |ws, cx| ws.show_session("work", window, cx))
+                .unwrap();
+        });
+        draw(&mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            assert_eq!(ws.current_session, "work");
+            assert!(ws.sessions_collapsed);
+        });
+
+        click(&mut cx, "sidebar-sessions-toggle");
+        workspace.read_with(&cx, |ws, _| assert!(!ws.sessions_collapsed));
+        assert!(cx.debug_bounds("sidebar-session-0").is_some());
+        assert!(cx.debug_bounds("sidebar-session-1").is_some());
     }
 
     /// S4: hiding a session removes it from the panel (and the selector

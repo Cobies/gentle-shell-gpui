@@ -3704,6 +3704,8 @@
   "sessions.hint.close": "close",
   "sessions.new": "New session",
   "sessions.sidebar.new": "+ new",
+  "sessions.sidebar.collapse_tip": "Collapse sessions",
+  "sessions.sidebar.expand_tip": "Expand sessions",
   "sessions.error.switch_cancelled": "An extension cancelled the switch; this tab keeps its session.",
   "sessions.error.file_not_found": "That session belongs to another project, and its file was not found to open it in a new tab.",
   "sessions.error.missing": "The session's file was not found. It may have been moved or deleted.",

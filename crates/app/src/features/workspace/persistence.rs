@@ -348,6 +348,7 @@ impl Workspace {
             sessions: self.sessions.clone(),
             current_session: self.current_session.clone(),
             hidden_sessions: self.hidden_sessions.clone(),
+            sessions_collapsed: self.sessions_collapsed,
             sidebar: self.sidebar_visible,
             tab_layout: self.tab_layout,
             tabs_sidebar_width: self.tabs_sidebar_width,
