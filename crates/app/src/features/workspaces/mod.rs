@@ -335,14 +335,10 @@ pub struct SavedState {
     /// The session the window showed last.
     #[serde(default)]
     pub current_session: String,
-    /// Sessions kept out of the sidebar and its selector list (hidden for
-    /// privacy); every name is one of `sessions` and never `current_session`.
+    /// Sessions kept out of the bar and its menu (hidden for privacy); every
+    /// name is one of `sessions` and never `current_session`.
     #[serde(default)]
     pub hidden_sessions: Vec<String>,
-    /// The Sessions panel above Workspaces is folded to its header; the
-    /// sessions keep their panes and agents running while folded.
-    #[serde(default)]
-    pub sessions_collapsed: bool,
     /// The files sidebar (⌘B) was showing.
     #[serde(default = "shown")]
     pub sidebar: bool,
@@ -395,8 +391,6 @@ struct SavedStateOnDisk {
     current_session: String,
     #[serde(default)]
     hidden_sessions: Vec<String>,
-    #[serde(default)]
-    sessions_collapsed: bool,
     #[serde(default = "shown")]
     sidebar: bool,
     #[serde(default)]
@@ -465,7 +459,6 @@ impl From<SavedStateOnDisk> for SavedState {
             sessions,
             current_session,
             hidden_sessions,
-            sessions_collapsed: state.sessions_collapsed,
             sidebar: state.sidebar,
             tab_layout: state.tab_layout,
             tabs_sidebar_width: state
@@ -505,7 +498,6 @@ impl Default for SavedState {
             sessions: vec![default_session()],
             current_session: default_session(),
             hidden_sessions: Vec::new(),
-            sessions_collapsed: false,
             sidebar: true,
             tab_layout: TabLayout::Horizontal,
             tabs_sidebar_width: default_sidebar_width(),

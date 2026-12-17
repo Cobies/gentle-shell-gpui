@@ -128,7 +128,8 @@ impl Workspace {
         let w =
             (f32::from(viewport.width) - rem(12.) - occupied(Side::Tabs) - occupied(Side::Files))
                 .max(0.);
-        let h = f32::from(viewport.height) - rem(super::render::TITLE_BAR_HEIGHT + 6.);
+        let h = f32::from(viewport.height)
+            - rem(super::render::SESSIONS_BAR_HEIGHT + super::render::TITLE_BAR_HEIGHT + 6.);
         (w, h)
     }
 

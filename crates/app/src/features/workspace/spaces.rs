@@ -682,8 +682,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The sessions shown in the Sessions panel, the selector list and
-    /// `session list`: every session except the hidden ones.
+    /// The sessions shown in the bar, the menu and `session list`: every
+    /// session except the hidden ones.
     pub(super) fn visible_sessions(&self) -> Vec<&String> {
         self.sessions
             .iter()
@@ -691,10 +691,9 @@ impl Workspace {
             .collect()
     }
 
-    /// Hide session `label` from the sidebar and its selector list, keeping
-    /// its workspaces, tabs and agents saved and alive. Hiding the shown
-    /// session switches to another visible session; the last visible one
-    /// cannot be hidden.
+    /// Hide session `label` from the bar and its menu, keeping its workspaces,
+    /// tabs and agents saved and alive. Hiding the shown session switches to
+    /// another visible session; the last visible one cannot be hidden.
     pub(super) fn hide_session(
         &mut self,
         label: &str,

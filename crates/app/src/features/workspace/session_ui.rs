@@ -1,87 +1,12 @@
-//! The session selector in the vertical navigator and its menu, plus the
-//! new/rename/delete session dialogs shared with the palette.
+//! The session menu and the new/rename/delete session dialogs shared with
+//! the sessions bar and the palette.
 
 use super::*;
 use crate::shared::language;
 
 impl Workspace {
-    /// The session selector row above the Workspaces heading in the expanded
-    /// navigator.
-    pub(super) fn session_selector(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tip: SharedString = language::text(cx, "workspace.session.selector.tooltip").into();
-        let label: SharedString = language::text(cx, "workspace.session.selector.label")
-            .replace("{}", &self.current_session)
-            .into();
-        let full: SharedString = self.current_session.clone().into();
-        h_flex()
-            .px_2()
-            .pt_2()
-            .pb_1()
-            .child(
-                h_flex()
-                    .id("workspace-session-selector")
-                    .debug_selector(|| "workspace-session-selector".into())
-                    .flex_1()
-                    .min_w_0()
-                    .h(rems(26. / 16.))
-                    .px_1p5()
-                    .gap_1p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(ui::surface_hover()))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        this.open_session_menu(event.position(), window, cx);
-                    }))
-                    .child(Icon::new(IconName::Layers).xsmall().text_color(ui::muted()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui::fg())
-                            .child(label),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .xsmall()
-                            .text_color(ui::faint()),
-                    )
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(format!("{tip}\n{full}")).build(window, cx)
-                    }),
-            )
-            .into_any_element()
-    }
-
-    /// The compact rail's minimal entry to the same session menu.
-    pub(super) fn compact_session_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let tip: SharedString = language::text(cx, "workspace.session.selector.compact_tip")
-            .replace("{}", &self.current_session)
-            .into();
-        h_flex()
-            .id("compact-session")
-            .debug_selector(|| "compact-session".into())
-            .size(rems(28. / 16.))
-            .flex_none()
-            .justify_center()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
-            .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                this.open_session_menu(event.position(), window, cx);
-            }))
-            .child(Icon::new(IconName::Layers).small().text_color(ui::muted()))
-    }
-
-    /// Open the session selector menu: every session (active one checked),
+    /// Open the session menu: every visible session (active one checked),
+    /// hidden sessions with an Eye icon to bring them back,
     /// then New, Rename and Delete.
     pub(super) fn open_session_menu(
         &mut self,

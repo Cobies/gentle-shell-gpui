@@ -1445,7 +1445,6 @@ pub(super) mod tests {
                         sessions,
                         current_session,
                         hidden_sessions: Vec::new(),
-                        sessions_collapsed: false,
                         current,
                         panes: HashMap::new(),
                         next_id: 100,

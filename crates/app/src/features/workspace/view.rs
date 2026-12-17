@@ -1331,7 +1331,6 @@ pub(super) mod tests {
                         current_session: gentle_core::workspace_sessions::DEFAULT_SESSION
                             .to_string(),
                         hidden_sessions: Vec::new(),
-                        sessions_collapsed: false,
                         current: 0,
                         panes: HashMap::new(),
                         next_id: 0,
@@ -2527,7 +2526,6 @@ exec /bin/cat >/dev/null
                             current_session: gentle_core::workspace_sessions::DEFAULT_SESSION
                                 .to_string(),
                             hidden_sessions: Vec::new(),
-                            sessions_collapsed: false,
                             current: 0,
                             panes: HashMap::new(),
                             next_id: 1,

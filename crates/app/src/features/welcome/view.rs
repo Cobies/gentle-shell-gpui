@@ -18,6 +18,9 @@ use crate::shared::ui::ScrollArea as _;
 /// visible above the screen; on macOS the screen fills the window under the
 /// native traffic lights.
 const TITLE_BAR: f32 = 36.;
+/// The full top chrome the screen leaves visible on Linux and Windows: the
+/// sessions bar (32) over the title bar (36).
+const TOP_CHROME: f32 = 36. + 32.;
 /// The banner is ~113 px wide per unit of scale.
 const BANNER_SCALE: f32 = 3.6;
 
@@ -172,7 +175,7 @@ impl Render for WelcomeView {
             .left_0()
             .right_0()
             .bottom_0()
-            .top(rems(if macos { 0. } else { TITLE_BAR / 16. }))
+            .top(rems(if macos { 0. } else { TOP_CHROME / 16. }))
             .occlude()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))

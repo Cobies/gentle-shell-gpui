@@ -102,7 +102,9 @@ impl Workspace {
 pub(super) fn panel(hint: &WhichKey, cx: &App) -> Div {
     div()
         .absolute()
-        .top(rems((render::TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
+        .top(rems(
+            (render::SESSIONS_BAR_HEIGHT + render::TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.,
+        ))
         .bottom(rems(20. / 16.))
         .left_0()
         .right_0()
@@ -302,7 +304,8 @@ mod tests {
                     "{at}: {panel:?}"
                 );
                 // Floored: layout snaps to half pixels.
-                let title_bar = px(((super::render::TITLE_BAR_HEIGHT
+                let title_bar = px(((super::render::SESSIONS_BAR_HEIGHT
+                    + super::render::TITLE_BAR_HEIGHT
                     + super::responsive::ROW_GAP)
                     * scale)
                     .floor());

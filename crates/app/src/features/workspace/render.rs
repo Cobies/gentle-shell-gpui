@@ -6,6 +6,9 @@ use crate::shared::language;
 
 /// The title bar's height; overlay screens open below it.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 36.;
+/// The sessions bar's height above the title bar; top chrome offsets include
+/// both rows.
+pub(super) const SESSIONS_BAR_HEIGHT: f32 = 32.;
 
 /// Paint and clip the content inside the width allocated by the row; `edge`
 /// is the panel border's color ([`crate::shared::panel_borders::edge`]).
@@ -332,7 +335,7 @@ impl Render for Workspace {
             (
                 floating_width * scale,
                 f32::from(window.viewport_size().height),
-                TITLE_BAR_HEIGHT * scale,
+                (SESSIONS_BAR_HEIGHT + TITLE_BAR_HEIGHT) * scale,
             ),
             browser_pane_zoom,
             cx,
@@ -615,6 +618,7 @@ impl Render for Workspace {
                     .inset_0(),
                 )
             })
+            .child(self.sessions_bar(cx))
             .child(
                 TitleBar::new()
                     // Linux draws its own close button, which would remove
@@ -1013,7 +1017,9 @@ impl Render for Workspace {
                         .id("responsive-tool-overlay")
                         .track_focus(&self.right_sidebar_focus)
                         .absolute()
-                        .top(rems((TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
+                        .top(rems(
+                            (SESSIONS_BAR_HEIGHT + TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.,
+                        ))
                         .bottom(rems(responsive::ROW_GAP / 16.))
                         .right(rems(
                             (responsive::ROW_GAP + if right_rail { rail_width } else { 0. }) / 16.,
@@ -1067,7 +1073,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .absolute()
-                        .top(rems(TITLE_BAR_HEIGHT / 16.))
+                        .top(rems((SESSIONS_BAR_HEIGHT + TITLE_BAR_HEIGHT) / 16.))
                         .left_0()
                         .right_0()
                         .bottom_0()
@@ -1098,7 +1104,7 @@ impl Render for Workspace {
                 // The full-width scrim is painted separately above the body.
                 div()
                     .absolute()
-                    .top(rems(TITLE_BAR_HEIGHT / 16.))
+                    .top(rems((SESSIONS_BAR_HEIGHT + TITLE_BAR_HEIGHT) / 16.))
                     .left(rems(if left_rail {
                         (right_sidebar::ACTIVITY_BAR_WIDTH + 6.) / 16.
                     } else {
@@ -1118,7 +1124,7 @@ impl Render for Workspace {
                 Some(
                     div()
                         .absolute()
-                        .top(rems(TITLE_BAR_HEIGHT / 16.))
+                        .top(rems((SESSIONS_BAR_HEIGHT + TITLE_BAR_HEIGHT) / 16.))
                         .left(rems(if left_rail {
                             (right_sidebar::ACTIVITY_BAR_WIDTH + 6.) / 16.
                         } else {
@@ -1139,7 +1145,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .absolute()
-                        .top(rems(TITLE_BAR_HEIGHT / 16.))
+                        .top(rems((SESSIONS_BAR_HEIGHT + TITLE_BAR_HEIGHT) / 16.))
                         .bottom(rems(6. / 16.))
                         .left(rems(6. / 16.))
                         .w(rems(right_sidebar::ACTIVITY_BAR_WIDTH / 16.))
@@ -1150,7 +1156,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .absolute()
-                        .top(rems(TITLE_BAR_HEIGHT / 16.))
+                        .top(rems((SESSIONS_BAR_HEIGHT + TITLE_BAR_HEIGHT) / 16.))
                         .bottom(rems(6. / 16.))
                         .right(rems(6. / 16.))
                         .w(rems(right_sidebar::ACTIVITY_BAR_WIDTH / 16.))
@@ -1599,6 +1605,37 @@ pub(super) mod tests {
             assert_eq!(view.read(cx).category(), Category::Workspaces);
         });
         assert_eq!(downs.get(), 0);
+    }
+
+    /// The sessions bar's interactive controls occlude and stop left
+    /// mouse-down propagation, like the title bar's buttons: a press never
+    /// reaches TitleBar's drag path or starts a window move.
+    #[gpui_kit::test]
+    fn sessions_bar_presses_do_not_reach_the_title_bar_drag(cx: &mut TestAppContext) {
+        let (_workspace, downs, mut cx) = probed_vertical_workspace(cx);
+        for selector in [
+            "sessions-bar-session-0",
+            "sessions-bar-session-hide-0",
+            "sessions-bar-new",
+            "sessions-bar-menu",
+        ] {
+            let Some(bounds) = cx.debug_bounds(selector) else {
+                // A single session offers no hide button.
+                continue;
+            };
+            let at = bounds.center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            assert_eq!(
+                downs.get(),
+                0,
+                "left mouse-down on {selector} reached the title bar's drag handler"
+            );
+            let moved = point(at.x + px(120.), at.y);
+            cx.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::none());
+            cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(downs.get(), 0);
+        }
     }
 
     /// #1179: with a screen open the title bar takes no click: the title-bar

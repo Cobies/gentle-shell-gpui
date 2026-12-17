@@ -38,7 +38,6 @@ fn sample() -> SavedState {
         sessions: vec!["default".into()],
         current_session: "default".into(),
         hidden_sessions: Vec::new(),
-        sessions_collapsed: false,
         workspaces: vec![
             SavedWorkspace {
                 name: "Default".into(),
@@ -162,13 +161,17 @@ fn hidden_sessions_round_trip_and_never_hold_the_current() {
     // A file from before hiding loads with nothing hidden.
     let old: SavedState = serde_json::from_str(r#"{"workspaces":[]}"#).unwrap();
     assert!(old.hidden_sessions.is_empty());
-    assert!(!old.sessions_collapsed);
-
-    // Folding the Sessions panel persists and round-trips.
-    let mut folded = sample();
-    folded.sessions_collapsed = true;
-    let back: SavedState = serde_json::from_str(&serde_json::to_string(&folded).unwrap()).unwrap();
-    assert!(back.sessions_collapsed);
+    // A legacy file that still carries sessions_collapsed loads and saves
+    // without it: the bar has no folded state.
+    let legacy: SavedState =
+        serde_json::from_str(r#"{"workspaces":[],"sessions_collapsed":true}"#).unwrap();
+    assert!(
+        !serde_json::to_value(legacy)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("sessions_collapsed")
+    );
 }
 
 #[test]
