@@ -165,6 +165,9 @@ struct Chrome {
     models: u64,
     skills: usize,
     todo: Option<TodoBrief>,
+    /// A run that starts and ends in one batch changes nothing else here,
+    /// yet the window must hear of it (issue #586).
+    runs_ended: u64,
 }
 
 pub struct SessionView {
@@ -1229,6 +1232,7 @@ impl SessionView {
             models: self.models.rev,
             skills: self.skill_dirs.len(),
             todo: self.todo_brief(cx),
+            runs_ended: self.runs_ended,
         };
         if self.chrome.as_ref() != Some(&chrome) {
             self.chrome = Some(chrome);

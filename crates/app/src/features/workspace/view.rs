@@ -1618,6 +1618,151 @@ pub(super) mod tests {
         });
     }
 
+    /// Issue #586 (review): a run that starts and settles in one batch while
+    /// its pane shows changes no other chrome field; the window still hears
+    /// of it, so switching tabs before the title poll leaves no mark.
+    #[gpui::test]
+    fn a_one_batch_run_seen_on_screen_stays_seen_after_switching(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::view::tests::a_one_batch_run_seen_on_screen_stays_seen_after_switching",
+        ) {
+            return;
+        }
+        let (workspace, mut cx) = workspace_window(cx);
+        let (agent, session) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Agent, root, None, None, window, cx);
+                (ws.focused_pane().unwrap(), ws.active_session().unwrap())
+            })
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // Two runs on screen, each inside one batch: the second changes
+        // nothing but the count of ended runs.
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                session.update(cx, |view, cx| {
+                    view.handle_batch(
+                        [
+                            serde_json::json!({ "type": "agent_start" }),
+                            serde_json::json!({ "type": "agent_settled" }),
+                        ]
+                        .map(pi_rpc::Incoming::Event),
+                        window,
+                        cx,
+                    )
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        workspace.read_with(&cx, |ws, _| {
+            assert!(!ws.panes[&agent].done_unseen, "the runs were seen");
+        });
+
+        // Another tab shows before the title poll; the poll then finds
+        // nothing new.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Terminal, root, None, None, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        workspace.update(&mut cx, |ws, cx| ws.refresh_titles(cx));
+        workspace.read_with(&cx, |ws, _| {
+            assert!(
+                !ws.panes[&agent].done_unseen,
+                "a completion seen on screen is not marked unseen later"
+            );
+        });
+    }
+
+    /// Issue #586 (review): drawing a pane sees every run it ended, so a
+    /// count the pane had not read yet doesn't come back as a mark.
+    #[gpui::test]
+    fn seeing_a_pane_consumes_its_ended_runs(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::seeing_a_pane_consumes_its_ended_runs") {
+            return;
+        }
+        let (workspace, mut cx) = workspace_window(cx);
+        let (agent, session) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Agent, root, None, None, window, cx);
+                (ws.focused_pane().unwrap(), ws.active_session().unwrap())
+            })
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            session.update(cx, |view, cx| {
+                view.handle_batch(
+                    [
+                        serde_json::json!({ "type": "agent_start" }),
+                        serde_json::json!({ "type": "agent_settled" }),
+                    ]
+                    .map(pi_rpc::Incoming::Event),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        // The pane has not read the ended run yet when the window draws it.
+        workspace.update(&mut cx, |ws, _| {
+            ws.panes.get_mut(&agent).unwrap().runs_ended = Some(0)
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Terminal, root, None, None, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        workspace.update(&mut cx, |ws, cx| ws.refresh_titles(cx));
+        workspace.read_with(&cx, |ws, _| {
+            assert!(
+                !ws.panes[&agent].done_unseen,
+                "the drawn pane's ended run was seen"
+            );
+        });
+    }
+
     /// Issue #586: a run that ends while the Agents screen covers its pane
     /// stays marked; closing the screen shows the pane and clears it.
     #[gpui::test]

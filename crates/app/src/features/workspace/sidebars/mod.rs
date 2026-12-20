@@ -478,6 +478,16 @@ impl Workspace {
     /// state, unbuilt ones from what was saved (idle, no live pane). Tabs
     /// following another machine's session list under that machine.
     /// They come in the order they are drawn ([`tab_order`]).
+    /// Whether pane `id`'s agent is one of `failed` (this machine's server
+    /// sessions listed as stopped, failing: [`Self::failed_here`]).
+    pub(super) fn pane_failed(&self, id: PaneId, failed: &[String], cx: &App) -> bool {
+        self.panes
+            .get(&id)
+            .and_then(|p| p.session.as_ref())
+            .and_then(|session| session.read(cx).served())
+            .is_some_and(|served| failed.iter().any(|id| id == served))
+    }
+
     pub(super) fn sidebar_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
         let Some(space) = self.spaces.get(index) else {
             return Vec::new();
@@ -534,13 +544,9 @@ impl Workspace {
                             done_unseen: leaves
                                 .iter()
                                 .any(|pane| self.panes.get(pane).is_some_and(|p| p.done_unseen)),
-                            failed: leaves.iter().any(|pane| {
-                                self.panes
-                                    .get(pane)
-                                    .and_then(|p| p.session.as_ref())
-                                    .and_then(|session| session.read(cx).served())
-                                    .is_some_and(|served| failed.iter().any(|id| id == served))
-                            }),
+                            failed: leaves
+                                .iter()
+                                .any(|pane| self.pane_failed(*pane, &failed, cx)),
                             asleep: self.tab_asleep(tab, cx),
                             panes: leaves.len(),
                             todo: self.tab_todo(tab),

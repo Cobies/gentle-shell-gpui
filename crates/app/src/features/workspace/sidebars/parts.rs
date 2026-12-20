@@ -289,6 +289,7 @@ impl Workspace {
         let tab = &self.spaces[entry.space].tabs[entry.index];
         let space = entry.space;
         let tab_id = entry.id;
+        let failed_here = self.failed_here(cx);
         let items: Vec<_> = match &tab.state {
             TabState::Built { tree, .. } => tree
                 .leaves()
@@ -301,6 +302,7 @@ impl Workspace {
                         pane.item.kind,
                         pane.running,
                         pane.needs_you,
+                        self.pane_failed(id, &failed_here, cx),
                         pane.done_unseen,
                     ))
                 })
@@ -309,23 +311,33 @@ impl Workspace {
                 .layout
                 .leaves()
                 .iter()
-                .map(|pane| (None, saved_title(pane, cx), pane.kind, false, false, false))
+                .map(|pane| {
+                    (
+                        None,
+                        saved_title(pane, cx),
+                        pane.kind,
+                        false,
+                        false,
+                        false,
+                        false,
+                    )
+                })
                 .collect(),
         };
         items
             .into_iter()
             .enumerate()
             .map(
-                |(index, (pane, title, kind, running, needs_you, done_unseen))| {
+                |(index, (pane, title, kind, running, needs_you, failed, done_unseen))| {
+                    use gentle_core::tab_attention::{TabStatus, tile_status};
                     let selected = entry.shown && pane.is_some() && pane == entry.pane;
-                    let color = if needs_you {
-                        ui::warning()
-                    } else if running {
-                        ui::accent()
-                    } else if done_unseen {
-                        ui::success()
-                    } else {
-                        ui::muted()
+                    // A failed agent's unseen completion shows no success.
+                    let status = tile_status(needs_you, running, failed, done_unseen);
+                    let color = match status {
+                        Some(TabStatus::NeedsYou) => ui::warning(),
+                        Some(TabStatus::Running) => ui::accent(),
+                        Some(TabStatus::DoneUnseen) => ui::success(),
+                        None => ui::muted(),
                     };
                     h_flex()
                         .id(SharedString::from(format!(
@@ -356,7 +368,7 @@ impl Workspace {
                         .children(expanded_agent_status(
                             running,
                             needs_you,
-                            done_unseen,
+                            status == Some(TabStatus::DoneUnseen),
                             cx.reduce_motion(),
                         ))
                         .on_click(cx.listener(move |this, _, window, cx| {

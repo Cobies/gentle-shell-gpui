@@ -380,7 +380,8 @@ impl Render for Workspace {
         // The pane on screen is seen: its "done, unseen" mark goes before
         // the chrome is built from the snapshots (issue #586). Not while a
         // screen, dialog, floating terminal, floating sidebar or maximized
-        // card covers it: the mark waits until it shows again.
+        // card covers it: the mark waits until it shows again. Every run it
+        // ended is seen too, so a later read doesn't mark it again.
         if !away
             && !self.card_maximized(cx)
             && let Some(pane) = self
@@ -388,6 +389,9 @@ impl Render for Workspace {
                 .and_then(|id| self.panes.get_mut(&id))
         {
             pane.done_unseen = false;
+            if let Some(session) = &pane.session {
+                pane.runs_ended = Some(session.read(cx).runs_ended());
+            }
         }
         // The leader guide keeps its own focus; anything that covers the
         // window or takes focus away cancels it (Esc handled in the guide).
