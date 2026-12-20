@@ -30,7 +30,7 @@ impl SessionView {
     /// Apply a batch of backend messages in order, then sync the view and
     /// repaint at once (tests feed batches this way).
     #[cfg(test)]
-    pub(super) fn handle_batch(
+    pub(crate) fn handle_batch(
         &mut self,
         batch: impl IntoIterator<Item = Incoming>,
         window: &mut Window,
@@ -86,7 +86,11 @@ impl SessionView {
             Incoming::Exited(code) => {
                 self.backend.status = BackendStatus::Exited(code);
                 self.usage.compacting = false;
+                let was_running = self.transcript.running;
                 self.transcript.interrupt();
+                if was_running && !self.transcript.running {
+                    self.runs_ended += 1;
+                }
                 self.extension.dialogs.clear();
                 // Nothing the dead backend said or numbered applies any more.
                 self.desktop.reset();
@@ -97,6 +101,7 @@ impl SessionView {
     }
 
     fn handle_event(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let was_running = self.transcript.running;
         if matches!(
             event["type"].as_str(),
             Some(
@@ -128,6 +133,9 @@ impl SessionView {
             }
             effects
         };
+        if was_running && !self.transcript.running {
+            self.runs_ended += 1;
+        }
         match event["type"].as_str() {
             Some("queue_update") => {
                 self.activity.queue = gentle_core::message_queue::parse(event);

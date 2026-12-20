@@ -1559,6 +1559,122 @@ pub(super) mod tests {
         });
     }
 
+    /// Issue #586: a background run that starts and settles inside one
+    /// backend batch never shows `running` to the window, yet it ended
+    /// unseen all the same.
+    #[gpui::test]
+    fn a_run_starting_and_ending_in_one_batch_marks_the_tab(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::view::tests::a_run_starting_and_ending_in_one_batch_marks_the_tab",
+        ) {
+            return;
+        }
+        let (workspace, mut cx) = workspace_window(cx);
+        let (agent, session) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Agent, root.clone(), None, None, window, cx);
+                let agent = ws.focused_pane().unwrap();
+                let session = ws.active_session().unwrap();
+                ws.open_tab(PaneKind::Terminal, root, None, None, window, cx);
+                (agent, session)
+            })
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            session.update(cx, |view, cx| {
+                view.handle_batch(
+                    [
+                        serde_json::json!({ "type": "agent_start" }),
+                        serde_json::json!({ "type": "agent_settled" }),
+                    ]
+                    .map(pi_rpc::Incoming::Event),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, _| {
+            assert!(!ws.panes[&agent].running);
+            assert!(
+                ws.panes[&agent].done_unseen,
+                "a run that started and ended in one batch still ended unseen"
+            );
+        });
+    }
+
+    /// Issue #586: a run that ends while the Agents screen covers its pane
+    /// stays marked; closing the screen shows the pane and clears it.
+    #[gpui::test]
+    fn a_run_ending_under_the_agents_screen_keeps_its_mark(cx: &mut TestAppContext) {
+        use crate::features::session::SessionEvent;
+
+        if isolated(
+            "features::workspace::view::tests::a_run_ending_under_the_agents_screen_keeps_its_mark",
+        ) {
+            return;
+        }
+        let (workspace, mut cx) = workspace_window(cx);
+        let (agent, session) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Agent, root, None, None, window, cx);
+                (ws.focused_pane().unwrap(), ws.active_session().unwrap())
+            })
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // The Agents screen covers the shown agent while its run ends.
+        cx.update(|_, cx| {
+            session.update(cx, |view, cx| {
+                view.open_agents_panel(crate::features::session::AgentsTab::default(), cx)
+            })
+        });
+        workspace.update(&mut cx, |ws, _| {
+            ws.panes.get_mut(&agent).unwrap().running = true
+        });
+        cx.update(|_, cx| session.update(cx, |_, cx| cx.emit(SessionEvent::ChromeChanged)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        workspace.read_with(&cx, |ws, _| {
+            assert!(
+                ws.panes[&agent].done_unseen,
+                "the pane was under the Agents screen: not seen"
+            );
+        });
+
+        // Closing the screen shows the pane: the mark goes.
+        cx.update(|_, cx| session.update(cx, |view, cx| view.close_agents_panel(cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        workspace.read_with(&cx, |ws, _| {
+            assert!(!ws.panes[&agent].done_unseen, "seen once uncovered");
+        });
+    }
+
     /// A workspace counts each pane once, by its first state: an agent that
     /// needs you isn't also working or finished, a working one isn't also
     /// finished (issue #586 keeps the `needs_you`/`working` rule).
@@ -1596,6 +1712,7 @@ pub(super) mod tests {
                         running,
                         needs_you,
                         done_unseen,
+                        runs_ended: None,
                         todo: None,
                         _subscriptions: Vec::new(),
                     },
@@ -2822,6 +2939,7 @@ exec /bin/cat >/dev/null
                             running: false,
                             needs_you: false,
                             done_unseen: false,
+                            runs_ended: None,
                             todo: None,
                             _subscriptions: Vec::new(),
                         },

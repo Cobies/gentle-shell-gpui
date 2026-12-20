@@ -227,6 +227,10 @@ struct Pane {
     /// A run ended while this pane was not on screen; seeing it clears the
     /// mark (issue #586). The window clears it while drawing the pane.
     done_unseen: bool,
+    /// The agent's count of ended runs when this pane last read it; `None`
+    /// until the first read, so a pane opened on an older agent adopts its
+    /// count instead of marking runs it never had.
+    runs_ended: Option<u64>,
     /// Its agent's task list, for the ring on its tab.
     todo: Option<crate::features::session::TodoBrief>,
     _subscriptions: Vec<Subscription>,
@@ -264,12 +268,27 @@ impl Pane {
     /// Re-read the title and activity; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
-        let (running, needs_you, todo) = self.session.as_ref().map_or((false, false, None), |s| {
-            let s = s.read(cx);
-            (s.is_running(), s.needs_you(), s.todo_brief(cx))
-        });
-        let done_unseen =
-            gentle_core::tab_attention::finished_unseen(self.running, running, self.done_unseen);
+        let (running, needs_you, todo, runs_ended) =
+            self.session
+                .as_ref()
+                .map_or((false, false, None, None), |s| {
+                    let s = s.read(cx);
+                    (
+                        s.is_running(),
+                        s.needs_you(),
+                        s.todo_brief(cx),
+                        Some(s.runs_ended()),
+                    )
+                });
+        // A run that started and ended between two reads never shows as
+        // running here; the agent's count of ended runs still catches it.
+        let ended_since =
+            matches!((self.runs_ended, runs_ended), (Some(seen), Some(now)) if now != seen);
+        if runs_ended.is_some() {
+            self.runs_ended = runs_ended;
+        }
+        let done_unseen = ended_since
+            || gentle_core::tab_attention::finished_unseen(self.running, running, self.done_unseen);
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you

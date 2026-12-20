@@ -52,14 +52,14 @@ pub(super) struct TabEntry {
 impl TabEntry {
     /// The kind icon carries the tab's state, like the horizontal strip:
     /// amber when an agent needs you, the accent while one works, success
-    /// when a run ended unseen, faint while it sleeps (calm, never a
-    /// warning).
+    /// when a run ended unseen (unless the agent then stopped failing, which
+    /// its red dot reports), faint while it sleeps (calm, never a warning).
     pub fn tone(&self) -> Hsla {
         if self.needs_you {
             ui::warning()
         } else if self.running {
             ui::accent()
-        } else if self.done_unseen {
+        } else if self.done_unseen && !self.failed {
             ui::success()
         } else if self.asleep {
             ui::faint()
@@ -73,14 +73,17 @@ impl TabEntry {
     /// The expanded navigator's inline loading, attention or failure
     /// indicator.
     pub fn status_dot(&self, reduce_motion: bool) -> Option<Div> {
-        expanded_agent_status(
-            self.running,
-            self.needs_you,
-            self.done_unseen,
-            reduce_motion,
-        )
-        .or_else(|| self.failed.then(failed_agent_status))
-        .or_else(|| self.asleep.then(asleep_agent_status))
+        use gentle_core::tab_attention::{RowStatus, row_status};
+        match row_status(self.needs_you, self.running, self.failed, self.done_unseen) {
+            Some(RowStatus::Failed) => Some(failed_agent_status()),
+            Some(RowStatus::Tab(_)) => expanded_agent_status(
+                self.running,
+                self.needs_you,
+                self.done_unseen,
+                reduce_motion,
+            ),
+            None => self.asleep.then(asleep_agent_status),
+        }
     }
 
     pub fn tooltip(&self, cx: &App) -> SharedString {

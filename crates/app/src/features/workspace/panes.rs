@@ -206,6 +206,7 @@ impl Workspace {
             running: false,
             needs_you: false,
             done_unseen: false,
+            runs_ended: None,
             todo: None,
             _subscriptions: subscriptions,
         };
@@ -508,6 +509,7 @@ impl Workspace {
             running: false,
             needs_you: false,
             done_unseen: false,
+            runs_ended: None,
             todo: None,
             _subscriptions: subscriptions,
         };
@@ -593,6 +595,7 @@ impl Workspace {
             running: false,
             needs_you: false,
             done_unseen: false,
+            runs_ended: None,
             todo: None,
             _subscriptions: Vec::new(),
         };

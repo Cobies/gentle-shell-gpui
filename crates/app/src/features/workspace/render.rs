@@ -255,14 +255,6 @@ impl Render for Workspace {
         // Tabs opened since the last frame get their opening stamp.
         self.sync_tab_stamps();
         self.expire_tab_anchor();
-        // The pane on screen is seen: its "done, unseen" mark goes before
-        // the chrome is built from the snapshots (issue #586).
-        if let Some(pane) = self
-            .seen_pane(window)
-            .and_then(|id| self.panes.get_mut(&id))
-        {
-            pane.done_unseen = false;
-        }
         // A workspace restored with no tabs has no pane to take the keyboard and
         // never passes through `activate`, so the window is left with nothing
         // focused: the leader's guide opens (it is a window-level interceptor)
@@ -384,6 +376,18 @@ impl Render for Workspace {
             && let Some(id) = self.focused_pane()
         {
             self.read_notices_of(id, cx);
+        }
+        // The pane on screen is seen: its "done, unseen" mark goes before
+        // the chrome is built from the snapshots (issue #586). Not while a
+        // screen, dialog, floating terminal, floating sidebar or maximized
+        // card covers it: the mark waits until it shows again.
+        if !away
+            && !self.card_maximized(cx)
+            && let Some(pane) = self
+                .seen_pane(window)
+                .and_then(|id| self.panes.get_mut(&id))
+        {
+            pane.done_unseen = false;
         }
         // The leader guide keeps its own focus; anything that covers the
         // window or takes focus away cancels it (Esc handled in the guide).

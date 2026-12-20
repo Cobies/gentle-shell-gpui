@@ -27,6 +27,32 @@ pub fn tab_status(needs_you: bool, running: bool, done_unseen: bool) -> Option<T
     }
 }
 
+/// What an expanded navigator row's status slot shows when it also knows
+/// whether its agent stopped failing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowStatus {
+    /// One of the tab's own states ([`tab_status`]).
+    Tab(TabStatus),
+    /// The agent stopped, failing.
+    Failed,
+}
+
+/// The row's slot: needs you > running > failed > finished unseen. A
+/// failure outranks an unseen completion: the run's end is old news once
+/// the agent died after it. `None` for an idle row with nothing to report.
+pub fn row_status(
+    needs_you: bool,
+    running: bool,
+    failed: bool,
+    done_unseen: bool,
+) -> Option<RowStatus> {
+    match tab_status(needs_you, running, false) {
+        Some(status) => Some(RowStatus::Tab(status)),
+        None if failed => Some(RowStatus::Failed),
+        None => done_unseen.then_some(RowStatus::Tab(TabStatus::DoneUnseen)),
+    }
+}
+
 /// The "finished, unseen" flag after re-reading an agent's state: a run
 /// that just ended marks it, and it stays until the window sees the pane
 /// (which clears it directly). A new run keeps the flag; the spinner
@@ -50,6 +76,29 @@ mod tests {
         assert_eq!(tab_status(true, false, true), Some(TabStatus::NeedsYou));
         assert_eq!(tab_status(true, true, false), Some(TabStatus::NeedsYou));
         assert_eq!(tab_status(true, true, true), Some(TabStatus::NeedsYou));
+    }
+
+    #[test]
+    fn a_failure_outranks_an_unseen_completion() {
+        use RowStatus::{Failed, Tab};
+        // Needs you and running still come first.
+        assert_eq!(
+            row_status(true, false, true, true),
+            Some(Tab(TabStatus::NeedsYou))
+        );
+        assert_eq!(
+            row_status(false, true, true, true),
+            Some(Tab(TabStatus::Running))
+        );
+        // A failure is shown ahead of a completion nobody saw.
+        assert_eq!(row_status(false, false, true, true), Some(Failed));
+        assert_eq!(row_status(false, false, true, false), Some(Failed));
+        // Without a failure, the unseen completion keeps its dot.
+        assert_eq!(
+            row_status(false, false, false, true),
+            Some(Tab(TabStatus::DoneUnseen))
+        );
+        assert_eq!(row_status(false, false, false, false), None);
     }
 
     #[test]

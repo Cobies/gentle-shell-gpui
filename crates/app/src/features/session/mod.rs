@@ -179,6 +179,9 @@ pub struct SessionView {
     /// failure falls back to restarting the tab.
     credentials_reload: Option<ReadTicket>,
     transcript: Transcript,
+    /// How many runs ended (running fell to idle), so a window that missed
+    /// the running state between two reads still sees the end (issue #586).
+    runs_ended: u64,
     history: history::History,
     /// Rendered Markdown per (item, block): the state, the byte length of
     /// the shown text already pushed and how many Mermaid diagrams it showed
@@ -572,6 +575,7 @@ impl SessionView {
             desktop: state::desktop::Desktop::default(),
             permission: state::desktop::permission::Permission::default(),
             transcript: Transcript::default(),
+            runs_ended: 0,
             history: Default::default(),
             markdown: HashMap::new(),
             segment_plans: Default::default(),
@@ -923,6 +927,11 @@ impl SessionView {
 
     pub fn is_running(&self) -> bool {
         self.transcript.running
+    }
+
+    /// How many runs ended so far (see the field).
+    pub fn runs_ended(&self) -> u64 {
+        self.runs_ended
     }
 
     /// The backend answered (its model list came back), or it isn't coming
