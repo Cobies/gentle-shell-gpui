@@ -2541,9 +2541,17 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   );
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
   // Where the reader left the transcript: at its end (c.stick) or `gap` px
-  // above it, measured while it was `height` px tall.
+  // above it, measured while it was `height` px tall and `width` px wide.
+  // That px distance holds while only the box's height changes (the
+  // keyboard, the composer growing). A new width (turning the phone) wraps
+  // the text again, so the same distance is another line: then `anchor`
+  // keeps the place instead, the child the box's bottom edge cut (the lowest
+  // one starting above it), `into` px into its `size` px, plus `below` px
+  // when the edge fell in the space after it.
   let gap = 0;
   let height = 0;
+  let width = 0;
+  let anchor = null; // { el, into, size, below }
   let seen = 0; // its content's height when gap was last measured
   let pending = false; // gap was kept while the box was too tall to show it
   let resizedAt = -Infinity; // when the transcript's box last changed size
@@ -2555,11 +2563,58 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   // while the content is taller. While it all fits, there is no position to
   // measure: keep the last one.
   const scrolls = () => tx.scrollHeight > tx.clientHeight;
-  const measure = () => {
+  const boxed = () => tx.clientHeight === height && tx.clientWidth === width;
+  const place = () => {
     pending = !scrolls();
     if (pending) return;
     gap = fromEnd();
     seen = tx.scrollHeight;
+  };
+  // Where the box's top edge is on screen: children's boxes are measured from it.
+  const origin = () => tx.getBoundingClientRect().top + (tx.clientTop || 0);
+  // A child's box on screen, or null while it takes no room (hidden, folded).
+  const boxOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > r.top ? r : null;
+  };
+  // The child the bottom edge cuts: a binary search by position, so a scroll
+  // reads a few boxes, not all. A child that takes no room is skipped for the
+  // next one that does.
+  const cutAt = () => {
+    const kids = tx.children;
+    const edge = origin() + tx.clientHeight;
+    let lo = 0;
+    let hi = kids.length - 1;
+    let found = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      let i = mid;
+      let r = boxOf(kids[i]);
+      while (!r && i < hi) r = boxOf(kids[++i]);
+      if (!r) hi = mid - 1;
+      else if (r.top < edge) {
+        found = { el: kids[i], into: Math.min(edge, r.bottom) - r.top, size: r.bottom - r.top, below: Math.max(0, edge - r.bottom) };
+        lo = i + 1;
+      } else hi = mid - 1;
+    }
+    return found;
+  };
+  const measure = () => {
+    width = tx.clientWidth;
+    place();
+    if (!pending) anchor = cutAt();
+  };
+  // After a new width: the anchor cut at the same share of its new height,
+  // plus the same px below it. False when it is gone or takes no room.
+  const restore = () => {
+    if (anchor?.el.parentNode !== tx) return false;
+    const r = boxOf(anchor.el);
+    if (!r) return false;
+    const top = r.top - origin() + tx.scrollTop;
+    const size = r.bottom - r.top;
+    tx.scrollTop = Math.round(top + (anchor.into * size) / anchor.size + anchor.below - tx.clientHeight);
+    place();
+    return true;
   };
   // What was appended since the content was last measured went below the
   // reader: lines that arrived while it all fitted were not seen.
@@ -2574,16 +2629,20 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   // is: add what was appended instead.
   const follow = () => {
     if (c.stick) tx.scrollTop = tx.scrollHeight;
-    else if (scrolls() && (pending || tx.clientHeight !== height)) grown();
-    else if (tx.clientHeight === height) measure();
+    else if (scrolls() && (pending || !boxed())) grown();
+    else if (boxed()) measure();
     else pending = true;
   };
-  // Back where the reader was after the box changed size: at the end, or as
-  // far above it as before.
+  // Back where the reader was after the box changed size: at the end, as far
+  // above it as before, or, after a new width, on the same line of the anchor.
+  // That puts no new anchor down, so turning back returns to the first place.
   const hold = () => {
+    const turned = tx.clientWidth !== width;
     height = tx.clientHeight;
+    width = tx.clientWidth;
     if (!scrolls()) pending = true;
     else if (c.stick) seen = tx.scrollHeight;
+    else if (turned && restore()) return;
     else grown();
     tx.scrollTop = c.stick ? tx.scrollHeight : tx.scrollHeight - tx.clientHeight - gap;
   };
@@ -2657,7 +2716,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     scrolledAt = Date.now();
     const noInput = !dragging && touchedAt < resizedAt;
     const settling = Date.now() - resizedAt < 500 && noInput;
-    if (tx.clientHeight !== height || settling) return hold();
+    if (!boxed() || settling) return hold();
     // A late event at the clamped top is not a new reader position.
     if (pending && tx.scrollTop === 0 && noInput) return;
     height = tx.clientHeight;

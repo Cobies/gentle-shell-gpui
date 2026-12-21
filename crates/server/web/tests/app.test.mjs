@@ -1694,6 +1694,7 @@ class Dom extends FakeElement {
   constructor(tag) { super(tag); this.dataset = {}; this.parent = null; this.value = ''; }
   get isConnected() { let n = this; while (n) { if (n.isRoot) return true; n = n.parent; } return false; }
   get children() { return this.childNodes.filter((n) => n instanceof FakeElement); }
+  get parentNode() { return this.parent; }
   get classList() {
     const el = this;
     const names = () => String(el.className || '').split(' ').filter(Boolean);
@@ -3889,6 +3890,220 @@ test('lines arriving as the box grows are all counted', async (t) => {
   size.box = 700;
   resize();
   assert.equal(tx.scrollTop, 200, 'the same lines on top, the 500 new ones below');
+});
+
+// Turning the phone re-wraps the text, so a place kept as px from the
+// end is another line. These children wrap to the box's width: `chars`
+// characters of 8 px in rows of 20 px plus 16 px of padding, 12 px apart,
+// under 16 px of padding; the box's top is 50 px down the screen. `hidden`
+// puts a hidden child (a folded tool row) before each listed child.
+async function wrappingTranscript(t, { width = 390, box = 700, hidden = [] } = {}) {
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000 });
+  const env = page(t, [studio([{ id: 's8', state: 'working', title: 'Busy', cwd: '/work/x' }])]);
+  let resize = () => {};
+  globalThis.ResizeObserver = class { constructor(fn) { resize = fn; } observe() {} disconnect() {} };
+  const view = app.conversation('m', 's8');
+  env.leaves.push(() => view.leave());
+  env.sources.find((s) => s.url.startsWith('api/session')).fire('snapshot', { messages: turn, state: { isStreaming: true }, questions: [] });
+  await settle();
+  const tx = ofClass(env.root, 'tx')[0];
+  const size = { width, box };
+  let scrolled = 0;
+  const layout = () => {
+    const perLine = Math.floor((size.width - 32) / 8);
+    const at = new Map();
+    let y = 16;
+    for (const n of tx.children.filter((k) => !k.hidden)) {
+      const height = Math.ceil(n.chars / perLine) * 20 + 16;
+      at.set(n, { top: y, bottom: y + height });
+      y += height + 12;
+    }
+    return { at, content: y - 12 + 16 };
+  };
+  const kids = [400, 1200, 60, 900, 2400, 300, 1500, 800, 200, 1000, 50, 700].map((chars) => {
+    const kid = new Dom('div');
+    kid.chars = chars;
+    kid.getBoundingClientRect = () => {
+      const p = layout().at.get(kid);
+      return p ? { top: 50 + p.top - scrolled, bottom: 50 + p.bottom - scrolled } : { top: 0, bottom: 0 };
+    };
+    return kid;
+  });
+  const folded = () => Object.assign(new Dom('div'), { hidden: true, chars: 500 });
+  tx.replaceChildren(...kids.flatMap((kid, i) => (hidden.includes(i) ? [folded(), kid] : [kid])), ...(hidden.includes(kids.length) ? [folded()] : []));
+  tx.getBoundingClientRect = () => ({ top: 50, bottom: 50 + size.box });
+  Object.defineProperty(tx, 'scrollHeight', { get: () => Math.max(layout().content, size.box) });
+  Object.defineProperty(tx, 'clientHeight', { get: () => size.box });
+  Object.defineProperty(tx, 'clientWidth', { get: () => size.width });
+  Object.defineProperty(tx, 'scrollTop', {
+    get: () => scrolled,
+    set: (v) => { scrolled = Math.max(0, Math.min(v, tx.scrollHeight - tx.clientHeight)); },
+  });
+  resize();
+  t.mock.timers.tick(1000);
+  // The scrollTop that puts the box's bottom edge `frac` into `kid`, plus `below` px.
+  const edgeAt = (kid, frac, below = 0) => {
+    const p = layout().at.get(kid);
+    return p.top + frac * (p.bottom - p.top) + below - size.box;
+  };
+  // Where the box's bottom edge cuts the content: the lowest shown child that
+  // starts above it, how far into it, and how many px below it.
+  const cut = () => {
+    const edge = scrolled + size.box;
+    const [kid, p] = [...layout().at].filter(([, q]) => q.top < edge).at(-1);
+    const height = p.bottom - p.top;
+    return { kid, height, frac: Math.min(1, (edge - p.top) / height), below: Math.max(0, edge - p.bottom) };
+  };
+  const scrollTo = async (y) => {
+    await tx.fire('touchstart');
+    await tx.fire('touchend');
+    tx.scrollTop = y;
+    await tx.fire('scroll');
+    t.mock.timers.tick(1000);
+  };
+  const rotate = (w, b) => {
+    Object.assign(size, { width: w, box: b });
+    resize();
+  };
+  // iOS resets the scroll while the box settles; the transcript puts it back.
+  const reset = async () => {
+    scrolled = 0;
+    await tx.fire('scroll');
+  };
+  return { tx, size, kids, resize, edgeAt, cut, scrollTo, rotate, reset, layout };
+}
+
+test('turning upright to on its side keeps the same line of the same message at the bottom of the box', async (t) => {
+  const { tx, kids, edgeAt, cut, scrollTo, rotate, reset } = await wrappingTranscript(t);
+  await scrollTo(1300);
+  const before = cut();
+  assert.equal(before.kid, kids[4], 'the edge cuts the long message');
+  assert.ok(before.frac > 0.2 && before.frac < 0.8);
+  rotate(844, 300);
+  const after = cut();
+  assert.equal(after.kid, kids[4], 'the same message');
+  assert.ok(Math.abs(after.frac - before.frac) <= 0.5 / after.height, `as far into it: ${after.frac} vs ${before.frac}`);
+  assert.equal(tx.scrollTop, Math.round(edgeAt(kids[4], before.frac)));
+  const kept = tx.scrollTop;
+  await reset();
+  assert.equal(tx.scrollTop, kept, 'a reset while it settles goes back to the same place');
+});
+
+test('turning on its side to upright keeps the same line of the same message at the bottom of the box', async (t) => {
+  const { tx, size, kids, edgeAt, cut, scrollTo, resize, reset } = await wrappingTranscript(t, { width: 844, box: 300 });
+  await scrollTo(1100);
+  const before = cut();
+  assert.equal(before.kid, kids[6]);
+  assert.ok(before.frac > 0 && before.frac < 1);
+  // The scroll the turn causes arrives before the resize is observed.
+  Object.assign(size, { width: 390, box: 700 });
+  await reset();
+  resize();
+  const after = cut();
+  assert.equal(after.kid, kids[6], 'the same message');
+  assert.ok(Math.abs(after.frac - before.frac) <= 0.5 / after.height, `as far into it: ${after.frac} vs ${before.frac}`);
+  assert.equal(tx.scrollTop, Math.round(edgeAt(kids[6], before.frac)));
+});
+
+test('a turn and a turn back with no scroll in between return to exactly the first place', async (t) => {
+  const { tx, scrollTo, rotate, reset } = await wrappingTranscript(t);
+  await scrollTo(2344);
+  rotate(844, 300);
+  t.mock.timers.tick(1000);
+  rotate(390, 700);
+  assert.equal(tx.scrollTop, 2344);
+  await reset();
+  assert.equal(tx.scrollTop, 2344);
+  // And again the other way round.
+  t.mock.timers.tick(1000);
+  rotate(844, 300);
+  const side = tx.scrollTop;
+  t.mock.timers.tick(1000);
+  rotate(390, 700);
+  t.mock.timers.tick(1000);
+  rotate(844, 300);
+  assert.equal(tx.scrollTop, side);
+});
+
+test('a new width alone, its scroll arriving before the resize, keeps the same message at the bottom edge', async (t) => {
+  // A tablet's split view: the box keeps its height, the text wraps again,
+  // and the browser's clamped scroll comes before the resize is observed.
+  const { tx, size, kids, edgeAt, cut, scrollTo, resize, reset } = await wrappingTranscript(t);
+  await scrollTo(1300);
+  const before = cut();
+  size.width = 844;
+  await reset();
+  resize();
+  assert.equal(cut().kid, kids[4]);
+  assert.equal(tx.scrollTop, Math.round(edgeAt(kids[4], before.frac)));
+});
+
+test('a bottom edge in the space between two messages stays as far below the upper one', async (t) => {
+  const { tx, kids, edgeAt, cut, scrollTo, rotate } = await wrappingTranscript(t);
+  await scrollTo(edgeAt(kids[3], 1, 5));
+  assert.deepEqual([cut().kid, cut().below], [kids[3], 5]);
+  rotate(844, 300);
+  assert.deepEqual([cut().kid, cut().below], [kids[3], 5], 'the same 5 px below it');
+  assert.equal(tx.scrollTop, edgeAt(kids[3], 1, 5));
+});
+
+test('at the end the transcript stays at its end across a turn', async (t) => {
+  const { tx, size, rotate, reset } = await wrappingTranscript(t);
+  assert.equal(tx.scrollTop, tx.scrollHeight - size.box, 'it starts at the end');
+  rotate(844, 300);
+  assert.equal(tx.scrollTop, tx.scrollHeight - 300);
+  await reset();
+  assert.equal(tx.scrollTop, tx.scrollHeight - 300);
+  t.mock.timers.tick(1000);
+  rotate(390, 700);
+  assert.equal(tx.scrollTop, tx.scrollHeight - 700);
+});
+
+test('a turn after the message at the bottom edge was removed keeps the px from the end, without failing', async (t) => {
+  const { tx, kids, edgeAt, scrollTo, rotate } = await wrappingTranscript(t);
+  await scrollTo(edgeAt(kids[10], 0.5));
+  const seen = tx.scrollHeight;
+  const gap = seen - tx.scrollTop - 700;
+  kids[10].remove();
+  rotate(844, 300);
+  const now = tx.scrollHeight;
+  assert.equal(tx.scrollTop, Math.max(0, now - 300 - (gap + Math.max(0, now - seen))), 'as far above the end as before');
+});
+
+test('the keyboard opening after the reader scrolled keeps the px from the end, not the message', async (t) => {
+  const { tx, size, kids, edgeAt, scrollTo, resize } = await wrappingTranscript(t);
+  const at = edgeAt(kids[6], 0.5);
+  await scrollTo(at);
+  // A message above grows in the same frame as the keyboard takes 300 px.
+  kids[2].chars += 400;
+  size.box = 400;
+  resize();
+  assert.equal(tx.scrollTop, at + 300, 'the growth counts as lines below, as before');
+});
+
+test('the resize and the scroll of one turn both putting the transcript back move it once', async (t) => {
+  const { tx, resize, scrollTo, rotate, reset, cut } = await wrappingTranscript(t);
+  await scrollTo(3100);
+  const before = cut();
+  rotate(844, 300);
+  const kept = tx.scrollTop;
+  assert.equal(cut().kid, before.kid);
+  resize();
+  assert.equal(tx.scrollTop, kept, 'a second hold at the same width');
+  await reset();
+  resize();
+  assert.equal(tx.scrollTop, kept);
+});
+
+test('hidden children among the messages do not lose the message at the bottom edge', async (t) => {
+  const { kids, cut, scrollTo, rotate } = await wrappingTranscript(t, { hidden: [0, 3, 4, 5, 7, 12] });
+  await scrollTo(1300);
+  const before = cut();
+  assert.equal(before.kid, kids[4]);
+  rotate(844, 300);
+  const after = cut();
+  assert.equal(after.kid, kids[4], 'the same message');
+  assert.ok(Math.abs(after.frac - before.frac) <= 0.5 / after.height);
 });
 
 test('a drag that began before a resize keeps scrolling, and its momentum too', async (t) => {
