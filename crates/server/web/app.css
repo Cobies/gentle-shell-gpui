@@ -65,6 +65,40 @@ html.keyboard .app { padding-bottom: 0 }
 /* Fixed backdrops do not inherit the resized body's height. */
 html.keyboard .sheet-back { bottom: auto; height: var(--vvh) }
 html.keyboard .sheet { max-height: 100%; padding-bottom: 0 }
+/* On its side an installed iPhone's keyboard is not fitted and leaves only the
+   top of the page in sight (html.blind, set by fitKeyboard while a field is
+   being edited): the composer leads the conversation, a question being
+   answered above it, the other questions, the stop error and the queue right
+   under it; the header, the working strip and the task pill step aside. A
+   sheet opens from the top, so its header and field stay in sight. */
+html.blind .asks:focus-within { order: -3 }
+html.blind .composer { order: -2 }
+html.blind .asks, html.blind .stopwrap, html.blind .queued { order: -1 }
+html.blind .convhead, html.blind .strip, html.blind .todo-pill { display: none }
+html.blind .thumbs img { width: 2rem; height: 2rem }
+html.blind .sheet-back { align-items: flex-start }
+/* Typing with a finger above a short visible area (a phone on its side with
+   its keyboard; html.short, set by fitKeyboard): the header, the working strip
+   and the task pill step aside so the transcript shows; the composer stays at
+   the bottom above the keyboard. */
+html.short .convhead, html.short .strip, html.short .todo-pill { display: none }
+/* Nothing empty adds height there: the keyboard covers the home indicator's
+   gap, and an empty queue keeps no padding (queued messages keep theirs). */
+html.short .app { padding-bottom: 0 }
+html.short .queued:empty { padding-bottom: 0 }
+/* Under a very short visible area (html.tight, set with html.short: Android
+   Chrome on its side keeps ~66 px) the composer is one row, 54 px tall: the
+   message, one line that scrolls inside itself (max-height caps the height
+   the composer sets as it grows), and Send. Attach, the bar of options and the
+   images come back when the field is left. */
+html.tight .composer { padding-top: 2px; padding-bottom: 2px }
+html.tight .composer .box { flex-direction: row; align-items: center }
+html.tight .composer textarea { max-height: 44px; padding: 10px var(--inset) }
+html.tight .composer .ft { flex: none; padding: 2px }
+html.tight .composer .thumbs, html.tight .composer .attach, html.tight .composer .cbar, html.tight .composer .more { display: none }
+/* At that size the transcript's own vertical padding (6 + 12 px) would push
+   the one-row composer under the keyboard: the composer ends at the bottom. */
+html.tight .tx { padding-top: 0; padding-bottom: 0 }
 body {
   background: var(--panel);
   color: var(--fg);

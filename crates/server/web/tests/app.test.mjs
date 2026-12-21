@@ -630,6 +630,859 @@ test('Safari releases a stale keyboard inset on blur or return without an editor
   assert.equal(classes.has('ios-home'), false);
 });
 
+// An iPhone 17 Pro Max (440x956 CSS px) in a Home Screen app, upright, with a
+// finger unless told otherwise. iOS shrinks the layout with the keyboard, so
+// innerHeight and the visible area read the same.
+function sideViewport({ standalone = true, coarse = true, userAgent = 'iPhone', width = 440, height = 956 } = {}) {
+  const handlers = { vv: {}, doc: {}, win: {} };
+  const on = (target) => (name, fn) => { (handlers[target][name] ||= []).push(fn); };
+  const classes = new Set(), styles = new Map();
+  const root = {
+    classList: { toggle: (k, v) => (v ? classes.add(k) : classes.delete(k)) },
+    style: { setProperty: (k, v) => styles.set(k, v), removeProperty: (k) => styles.delete(k) },
+  };
+  const vv = { width, height, offsetTop: 0, scale: 1, addEventListener: on('vv') };
+  const doc = { documentElement: root, activeElement: null, addEventListener: on('doc') };
+  const win = {
+    document: doc, innerWidth: width, innerHeight: height, scrollY: 0, scrollTo() {},
+    navigator: { standalone, userAgent },
+    matchMedia: (query) => ({ matches: query === '(pointer: coarse)' ? coarse : false }),
+    visualViewport: vv, localStorage: memory(), addEventListener: on('win'),
+  };
+  app.fitKeyboard(win);
+  const fire = (name) => { for (const target of Object.values(handlers)) for (const fn of target[name] ?? []) fn(); };
+  const reads = (w, h) => {
+    win.innerWidth = vv.width = w;
+    win.innerHeight = vv.height = h;
+  };
+  const type = (w, h) => {
+    doc.activeElement = { tagName: 'TEXTAREA' };
+    fire('focusin');
+    reads(w, h);
+    fire('resize');
+  };
+  const leave = (w, h) => {
+    doc.activeElement = null;
+    fire('focusout');
+    reads(w, h);
+    fire('resize');
+  };
+  const turn = (w, h) => {
+    reads(w, h);
+    fire('orientationchange');
+    fire('resize');
+  };
+  return { vv, classes, styles, type, leave, turn, blind: () => classes.has('blind') };
+}
+
+// Seen on the iPhone: on its side WebKit reports the keyboard as a 68 px
+// sliver (440 -> 372) while only ~150 px stay visible above it.
+const toItsSide = (env) => {
+  env.type(440, 541);
+  env.leave(440, 956);
+  env.turn(956, 440);
+  env.type(956, 372);
+};
+
+test('an installed iPhone on its side, typing with no keyboard fitted, puts the composer at the top', () => {
+  const env = sideViewport();
+  env.type(440, 541);
+  assert.equal(env.blind(), false, 'upright and fitted');
+  toItsSide(env);
+  assert.equal(env.classes.has('keyboard'), false, 'the 68 px sliver is not fitted');
+  assert.equal(env.blind(), true);
+  // Launched on its side: nothing remembered, the sliver alone.
+  const fresh = sideViewport({ width: 956, height: 440 });
+  fresh.type(956, 372);
+  assert.equal(fresh.blind(), true);
+});
+
+test('upright, the same unfitted sliver never puts the composer at the top', () => {
+  const env = sideViewport();
+  env.type(440, 888);
+  assert.equal(env.classes.has('keyboard'), false);
+  assert.equal(env.blind(), false);
+});
+
+test('a fine pointer, a Safari tab or an iPad never puts the composer at the top on its side', () => {
+  for (const options of [{ coarse: false }, { standalone: false }, { userAgent: 'Macintosh' }, { userAgent: 'iPad' }]) {
+    const env = sideViewport(options);
+    toItsSide(env);
+    assert.equal(env.blind(), false, JSON.stringify(options));
+  }
+});
+
+test('on its side a keyboard that fits, measured or remembered, keeps the composer at the bottom', () => {
+  const env = sideViewport({ width: 956, height: 440 });
+  env.type(956, 200);
+  assert.equal(env.styles.get('--vvh'), '200px');
+  assert.equal(env.blind(), false, 'measured');
+  env.leave(956, 440);
+  env.turn(440, 956);
+  env.turn(956, 440);
+  env.type(956, 372);
+  assert.equal(env.styles.get('--vvh'), '200px', 'the saved keyboard fits the sliver');
+  assert.equal(env.blind(), false, 'remembered');
+});
+
+test('leaving the field, even pinch-zoomed, or turning upright brings the header back', () => {
+  const zoomed = sideViewport();
+  toItsSide(zoomed);
+  assert.equal(zoomed.blind(), true);
+  zoomed.vv.scale = 2;
+  zoomed.leave(956, 440);
+  assert.equal(zoomed.blind(), false, 'left while zoomed');
+
+  const left = sideViewport();
+  toItsSide(left);
+  left.leave(956, 440);
+  assert.equal(left.blind(), false, 'left');
+
+  const upright = sideViewport();
+  toItsSide(upright);
+  upright.turn(440, 372);
+  assert.equal(upright.blind(), false, 'mid-turn, still typing');
+  upright.turn(440, 888);
+  assert.equal(upright.blind(), false, 'upright, still typing');
+  assert.equal(upright.styles.get('--vvh'), '541px', 'above the keyboard remembered upright');
+});
+
+test('with the composer at the top the header, strip and task pill yield, and a sheet opens from the top', () => {
+  assert.match(rule('html.blind .composer'), /order: -2/);
+  assert.match(rule('html.blind .asks:focus-within'), /order: -3/);
+  for (const near of ['html.blind .asks', 'html.blind .stopwrap', 'html.blind .queued']) assert.match(rule(near), /order: -1/, near);
+  for (const hidden of ['html.blind .convhead', 'html.blind .strip', 'html.blind .todo-pill']) assert.match(rule(hidden), /display: none/, hidden);
+  assert.match(rule('html.blind .sheet-back'), /align-items: flex-start/);
+  assert.match(rule('.sheet-back.full'), /align-items: stretch/, 'the full sheet still fills the screen');
+  // Every rule that names html.blind applies only under it.
+  const blind = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map(([, sel]) => sel.split(',').map((s) => s.trim()))
+    .filter((sels) => sels.some((s) => s.includes('blind')));
+  assert.ok(blind.length >= 5, 'the html.blind rules exist');
+  for (const sels of blind) for (const sel of sels) assert.match(sel, /^html\.blind /, sel);
+  // And without it nothing moves: no order on the column, the sheet from the bottom.
+  for (const plain of ['.composer', '.asks', '.queued', '.stopwrap']) assert.doesNotMatch(rule(plain), /order:/, plain);
+  assert.match(rule('.sheet-back'), /align-items: flex-end/);
+});
+
+// A screenshot taken with the keyboard open on an iPhone hides the keyboard
+// but leaves its accessory bar on the page, the field still focused, while
+// WebKit reports the full page again. Upright in a Home Screen app the page
+// keeps the bar's 68 px until it goes. A clock the test drives stands in for
+// win.setTimeout. An iPhone 15 Pro (393x852) in a Home Screen app unless told
+// otherwise.
+function screenshotViewport({ navigator = { standalone: true, userAgent: 'iPhone' }, coarse = true, width = 393, height = 852, session = memory(), local = memory() } = {}) {
+  const handlers = { vv: {}, doc: {}, win: {} };
+  const on = (target) => (name, fn) => { (handlers[target][name] ||= []).push(fn); };
+  const classes = new Set(), styles = new Map();
+  const root = {
+    classList: { toggle: (k, v) => (v ? classes.add(k) : classes.delete(k)) },
+    style: { setProperty: (k, v) => styles.set(k, v), removeProperty: (k) => styles.delete(k) },
+  };
+  let now = 0;
+  const timers = [];
+  let ids = 0;
+  const log = []; // what moving the focus through a helper field did, in order
+  const vv = { width, height, offsetTop: 0, scale: 1, addEventListener: on('vv') };
+  const doc = { documentElement: root, activeElement: null, addEventListener: on('doc') };
+  const win = {
+    document: doc, innerWidth: width, innerHeight: height, scrollY: 0, scrollTo() {}, navigator,
+    matchMedia: (query) => ({ matches: query === '(pointer: coarse)' ? coarse : false }),
+    visualViewport: vv, localStorage: local, sessionStorage: session, addEventListener: on('win'),
+    setTimeout: (fn, ms) => {
+      timers.push({ id: ++ids, fn, at: now + ms });
+      return ids;
+    },
+    clearTimeout: (id) => {
+      const at = timers.findIndex((timer) => timer.id === id);
+      if (at >= 0) timers.splice(at, 1);
+    },
+  };
+  app.fitKeyboard(win);
+  const fire = (name, event) => { for (const target of Object.values(handlers)) for (const fn of [...(target[name] ?? [])]) fn({ type: name, ...event }); };
+  const attributes = (el) => {
+    const attrs = new Map();
+    el.getAttribute = (key) => attrs.get(key) ?? null;
+    el.setAttribute = (key, value) => { attrs.set(key, String(value)); };
+    return el;
+  };
+  // element.focus(): the one focused before loses the focus first.
+  const take = (el) => {
+    if (doc.activeElement && doc.activeElement !== el) {
+      doc.activeElement = null;
+      fire('focusout');
+    }
+    doc.activeElement = el;
+    fire('focusin');
+  };
+  const helpers = []; // the elements the code put in the page
+  doc.body = { append: (el) => { el.there = true; helpers.push(el); } };
+  doc.createElement = (tag) => {
+    const el = attributes({ tagName: tag.toUpperCase(), style: {}, there: false });
+    el.remove = () => { el.there = false; };
+    el.blur = () => {
+      log.push('blur helper');
+      if (doc.activeElement !== el) return;
+      doc.activeElement = null;
+      fire('focusout');
+    };
+    el.focus = () => {
+      assert.ok(el.there, 'a field outside the page takes no focus');
+      log.push(`focus helper ${el.getAttribute('inputmode')}`);
+      take(el);
+    };
+    return el;
+  };
+  const wait = (ms) => {
+    const end = now + ms;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      if (!timers.length || timers[0].at > end) break;
+      const next = timers.shift();
+      now = next.at;
+      next.fn();
+    }
+    now = end;
+  };
+  const field = (tagName = 'TEXTAREA', type) => {
+    const el = { tagName, type, blurs: 0 };
+    el.blur = () => {
+      el.blurs += 1;
+      if (doc.activeElement === el) {
+        doc.activeElement = null;
+        fire('focusout');
+      }
+    };
+    return el;
+  };
+  const focus = (el) => {
+    doc.activeElement = el;
+    fire('focusin');
+  };
+  // A Home Screen app's layout shrinks with the keyboard; a tab's does not.
+  const reads = (w, h) => {
+    win.innerWidth = vv.width = w;
+    if (navigator.standalone !== false) win.innerHeight = h;
+    vv.height = h;
+    fire('resize');
+  };
+  return {
+    win, doc, vv, classes, styles, fire, wait, field, focus, reads, log,
+    blind: () => classes.has('blind'),
+    helpers, pending: () => timers.length,
+  };
+}
+
+const reserve = (env) => [env.classes.has('keyboard'), env.styles.get('--vvh') ?? null];
+const finger = (env, target) => {
+  env.fire('touchstart', { target });
+  env.fire('touchend', { target });
+};
+const inField = { closest: () => ({}) };
+// The focus moved to the hidden field with no keyboard, then out of it.
+const TAKEN = ['focus helper none', 'blur helper'];
+// A screenshot as an iPhone tells it: the window loses the focus as the preview
+// opens, has it back as it closes, and then the page is read, the keyboard gone.
+const screenshot = (env, w = 393, h = 852) => {
+  env.fire('blur');
+  env.wait(3000);
+  env.fire('focus');
+  env.reads(w, h);
+};
+// Upright, typing above a keyboard (852 -> 456) when the screenshot is taken.
+const barred = (env = screenshotViewport()) => {
+  const box = env.field();
+  env.focus(box);
+  env.reads(393, 456);
+  assert.deepEqual(reserve(env), [true, '456px'], 'fitted');
+  screenshot(env);
+  return { env, box };
+};
+
+test('upright, a screenshot leaves the composer right above the bar, its field still focused', () => {
+  const { env, box } = barred();
+  assert.deepEqual(reserve(env), [true, '784px'], 'the page less the 68 px bar');
+  env.fire('scroll');
+  env.wait(60000);
+  assert.deepEqual(reserve(env), [true, '784px'], 'kept');
+  assert.equal(env.doc.activeElement, box);
+  assert.deepEqual([box.blurs, env.log, env.pending()], [0, [], 0], 'nothing tried without a finger');
+  // The keyboard coming back fits as measured; the bar's room is never saved.
+  finger(env, inField);
+  env.reads(393, 456);
+  assert.deepEqual(reserve(env), [true, '456px']);
+  assert.deepEqual(JSON.parse(env.win.localStorage.getItem('gentle-shell.keyboard')), { 393: { full: 852, height: 456 } });
+  // An iPhone 17 Pro Max.
+  const max = screenshotViewport({ width: 440, height: 956 });
+  max.focus(max.field());
+  max.reads(440, 541);
+  screenshot(max, 440, 956);
+  assert.deepEqual(reserve(max), [true, '888px'], 'iPhone 17 Pro Max');
+});
+
+test('the first finger on the page takes the bar away, the page still until its tap is over', () => {
+  const { env, box } = barred();
+  env.fire('touchstart', {});
+  assert.deepEqual(env.log, [], 'the finger still down');
+  env.fire('touchend', {});
+  assert.deepEqual(env.log, ['focus helper none'], 'within the touch, with no keyboard to bring up');
+  env.wait(349);
+  assert.deepEqual(reserve(env), [true, '784px'], 'nothing moves under the tap');
+  env.wait(1);
+  assert.deepEqual(env.log, TAKEN);
+  assert.ok(env.helpers.every((el) => !el.there), 'nothing left in the page');
+  assert.equal(env.doc.activeElement, null, 'nothing being edited');
+  assert.deepEqual(reserve(env), [false, null], 'the whole page again');
+  finger(env, {});
+  env.wait(60000);
+  assert.deepEqual(env.log, TAKEN, 'once per bar');
+  // Typing again and another screenshot: the same.
+  env.focus(box);
+  env.reads(393, 456);
+  screenshot(env);
+  assert.deepEqual(reserve(env), [true, '784px'], 'another screenshot');
+  finger(env, {});
+  env.wait(350);
+  assert.deepEqual([env.log, reserve(env)], [[...TAKEN, ...TAKEN], [false, null]], 'another screenshot');
+});
+
+test('after a turn, with the keyboard misread, a screenshot is told all the same', () => {
+  // Seen on an iPhone 17 Pro Max: 888 of 956 with the keyboard up, then 894 or
+  // the full page with only its bar left.
+  for (const left of [894, 956]) {
+    const env = screenshotViewport({ width: 440, height: 956 });
+    const box = env.field();
+    env.focus(box);
+    env.reads(440, 541);
+    box.blur();
+    env.reads(440, 956);
+    env.wait(250);
+    env.fire('orientationchange');
+    env.focus(box);
+    env.reads(440, 888);
+    assert.deepEqual(reserve(env), [true, '541px'], 'the keyboard measured before the turn');
+    screenshot(env, 440, left);
+    assert.deepEqual(reserve(env), [true, '888px'], `${left}: above the bar, not above a keyboard`);
+    // A tap on the composer: the keyboard, misread as before.
+    finger(env, inField);
+    env.reads(440, 888);
+    env.wait(350);
+    assert.deepEqual(reserve(env), [true, '541px'], `${left}: the keyboard back`);
+    screenshot(env, 440, left);
+    finger(env, {});
+    env.wait(350);
+    assert.deepEqual([env.log, reserve(env)], [TAKEN, [false, null]], `${left}: taken away`);
+  }
+});
+
+test('on its side the composer stays at the top until the first finger takes the bar away', () => {
+  const env = screenshotViewport({ width: 956, height: 440 });
+  env.focus(env.field());
+  env.reads(956, 372);
+  assert.equal(env.blind(), true, 'the composer at the top');
+  screenshot(env, 956, 440);
+  assert.deepEqual([env.blind(), reserve(env)], [true, [false, null]], 'nothing reserved there');
+  finger(env, {});
+  env.wait(349);
+  assert.equal(env.blind(), true, 'nothing moves under the tap');
+  env.wait(1);
+  assert.deepEqual([env.log, env.blind()], [TAKEN, false], 'the composer back at the bottom');
+});
+
+test('the bar outlives a turn: the composer above it upright, and a tap on it brings the keyboard', () => {
+  const env = screenshotViewport({ width: 440, height: 956 });
+  const box = env.field();
+  env.focus(box);
+  env.reads(440, 541);
+  env.fire('orientationchange');
+  env.reads(956, 372);
+  screenshot(env, 956, 440);
+  env.fire('orientationchange');
+  env.reads(956, 372); // half-turned, as the keyboard read there
+  env.reads(440, 888);
+  assert.deepEqual(reserve(env), [true, '888px'], 'upright again');
+  // The bar alone reads as the misread keyboard does: no event tells it is back.
+  finger(env, inField);
+  env.wait(349);
+  assert.deepEqual(reserve(env), [true, '888px'], 'nothing moves under the tap');
+  env.wait(1);
+  assert.deepEqual(reserve(env), [true, '541px'], 'the keyboard back');
+});
+
+test('a finger on a field while the bar is being taken away ends it at once, and a tap that moves the focus keeps it', () => {
+  const quick = barred();
+  finger(quick.env, {});
+  quick.env.wait(100);
+  quick.env.fire('touchstart', { target: inField });
+  assert.deepEqual(quick.env.log, TAKEN, 'ready for its tap');
+  quick.env.focus(quick.box);
+  quick.env.reads(393, 456);
+  quick.env.wait(60000);
+  assert.equal(quick.env.doc.activeElement, quick.box, 'never let go afterwards');
+  assert.deepEqual(reserve(quick.env), [true, '456px']);
+  const { env } = barred();
+  finger(env, {});
+  const search = env.field('INPUT', 'search');
+  env.focus(search);
+  env.wait(350);
+  assert.equal(env.doc.activeElement, search);
+  assert.equal(search.blurs, 0);
+  assert.ok(env.helpers.every((el) => !el.there));
+  assert.deepEqual(reserve(env), [false, null]);
+});
+
+test('the field gone from the page behind the preview, the first finger still takes the bar away', () => {
+  const env = screenshotViewport();
+  env.focus(env.field());
+  env.reads(393, 456);
+  env.fire('blur');
+  env.doc.activeElement = null;
+  env.fire('focus');
+  env.reads(393, 852);
+  finger(env, {});
+  env.wait(350);
+  assert.deepEqual(env.log, TAKEN);
+});
+
+test('the field left by the bar’s check or for another one ends the room kept for it', () => {
+  const { env, box } = barred();
+  box.blur();
+  env.wait(249);
+  assert.deepEqual(reserve(env), [true, '784px'], 'still for a tapped button’s click');
+  env.wait(1);
+  assert.deepEqual(reserve(env), [false, null]);
+  finger(env, {});
+  env.wait(60000);
+  assert.deepEqual(env.log, [], 'nothing to take away');
+});
+
+test('the attach menu hides the keyboard while the window is away: no bar, and the composer goes down with it', () => {
+  const env = screenshotViewport();
+  const box = env.field();
+  env.focus(box);
+  env.reads(393, 456);
+  env.fire('blur');
+  assert.deepEqual(reserve(env), [true, '456px'], 'the menu open, the keyboard still up');
+  env.reads(393, 852);
+  assert.deepEqual(reserve(env), [false, null], 'no gap');
+  env.fire('focus');
+  env.reads(393, 852);
+  finger(env, {});
+  env.wait(60000);
+  assert.deepEqual([reserve(env), env.log, box.blurs], [[false, null], [], 0], 'the menu closed');
+  // A tap brings the keyboard back, and from then on a screenshot is one again.
+  finger(env, inField);
+  env.reads(393, 456);
+  screenshot(env);
+  assert.deepEqual(reserve(env), [true, '784px']);
+});
+
+test('after a turn the attach menu hiding the misread keyboard leaves no gap either', () => {
+  const env = screenshotViewport({ width: 440, height: 956 });
+  const box = env.field();
+  env.focus(box);
+  env.reads(440, 541);
+  env.fire('orientationchange');
+  env.reads(440, 888);
+  assert.deepEqual(reserve(env), [true, '541px'], 'the keyboard, misread');
+  env.fire('blur');
+  env.reads(440, 894);
+  assert.deepEqual(reserve(env), [false, null], 'gone with the menu open');
+  env.fire('focus');
+  env.reads(440, 894);
+  finger(env, {});
+  env.wait(60000);
+  assert.deepEqual([reserve(env), env.log], [[false, null], []], 'the menu closed: no bar to take away');
+  finger(env, inField);
+  env.reads(440, 888);
+  env.wait(350);
+  assert.deepEqual(reserve(env), [true, '541px'], 'a tap brings it back');
+});
+
+test('the window back with its keyboard, another app in front, or nothing being edited leave no bar', () => {
+  // Control Center, say: the keyboard is still up, fitted or misread.
+  for (const [w, h, up] of [[393, 852, 456], [956, 440, 372]]) {
+    const env = screenshotViewport({ width: w, height: h });
+    const box = env.field();
+    env.focus(box);
+    env.reads(w, up);
+    const as = [env.blind(), reserve(env)];
+    env.fire('blur');
+    env.fire('focus');
+    env.reads(w, up);
+    finger(env, {});
+    env.wait(60000);
+    assert.deepEqual([env.blind(), reserve(env)], as, `${w} wide`);
+    // The keyboard closed later on: not a screenshot.
+    env.reads(w, h);
+    finger(env, {});
+    env.wait(60000);
+    assert.deepEqual([env.log, box.blurs], [[], 0], `${w} wide`);
+  }
+  // Another app and back: iOS brings the keyboard up again.
+  const other = screenshotViewport();
+  other.focus(other.field());
+  other.reads(393, 456);
+  other.fire('blur');
+  other.doc.visibilityState = 'hidden';
+  other.fire('visibilitychange');
+  other.doc.visibilityState = 'visible';
+  other.fire('visibilitychange');
+  other.fire('focus');
+  other.reads(393, 852);
+  assert.deepEqual(reserve(other), [false, null], 'on its way back');
+  other.reads(393, 456);
+  finger(other, {});
+  other.wait(60000);
+  assert.deepEqual([reserve(other), other.log], [[true, '456px'], []], 'another app');
+  const idle = screenshotViewport();
+  screenshot(idle);
+  finger(idle, {});
+  idle.wait(60000);
+  assert.deepEqual([reserve(idle), idle.log], [[false, null], []], 'nothing being edited');
+});
+
+test('an iPhone Safari tab, an iPad, Android and a desktop do nothing about a screenshot', () => {
+  for (const [navigator, coarse, w, h, up] of [
+    [{ standalone: false, userAgent: 'iPhone' }, true, 393, 659, 330],
+    [{ standalone: true, userAgent: 'Macintosh' }, true, 768, 1024, 704],
+    [{ standalone: true, userAgent: 'iPad' }, true, 768, 1024, 704],
+    [{ userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/140 Mobile' }, true, 412, 915, 500],
+    [{ userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/140' }, false, 1200, 900, 500],
+  ]) {
+    const env = screenshotViewport({ navigator, coarse, width: w, height: h });
+    const box = env.field();
+    env.focus(box);
+    env.reads(w, up);
+    screenshot(env, w, h);
+    assert.deepEqual(reserve(env), [false, null], navigator.userAgent);
+    finger(env, {});
+    env.wait(60000);
+    assert.deepEqual([env.log, box.blurs, env.helpers.length], [[], 0, 0], navigator.userAgent);
+  }
+});
+
+test('a page loaded again after a turn still fits the keyboard WebKit misreads', () => {
+  const [session, local] = [memory(), memory()];
+  const first = screenshotViewport({ session, local });
+  const box = first.field();
+  first.focus(box);
+  first.reads(393, 456);
+  box.blur();
+  first.reads(393, 852);
+  first.fire('orientationchange');
+  // WebKit reloads a page it dropped in the background; the readings stay off.
+  const again = screenshotViewport({ session, local });
+  again.focus(again.field());
+  again.reads(393, 784);
+  assert.deepEqual(reserve(again), [true, '456px'], 'as measured before the turn');
+  // Loaded with the page itself already read a bar short.
+  const short = screenshotViewport({ session, local, height: 784 });
+  short.focus(short.field());
+  short.reads(393, 784);
+  assert.deepEqual(reserve(short), [true, '456px'], 'loaded a bar short');
+  // The app opened anew reads right: the bar alone is no keyboard.
+  const anew = screenshotViewport({ local });
+  anew.focus(anew.field());
+  anew.reads(393, 784);
+  assert.deepEqual(reserve(anew), [false, null], 'opened anew');
+});
+
+// While typing with a finger above a short visible area (a phone on its side
+// with its keyboard), html.short hides the header, the working strip and the
+// task pill so the transcript and the composer keep the room.
+const android = { userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/140 Mobile' };
+const safari = { standalone: false, userAgent: 'iPhone' };
+const short = (env) => env.classes.has('short');
+
+test('an iPhone Safari tab on its side, fitted at 150 px while typing, hides the header', () => {
+  // An iPhone 17 Pro Max tab on its side: its page keeps ~390 px.
+  const env = screenshotViewport({ navigator: safari, width: 956, height: 390 });
+  const box = env.field();
+  env.focus(box);
+  assert.equal(short(env), false, 'no keyboard yet');
+  env.reads(956, 150);
+  assert.equal(env.classes.has('keyboard'), true, 'fitted');
+  assert.equal(short(env), true);
+  assert.equal(env.blind(), false, 'the composer stays at the bottom');
+  // Upright again with the keyboard: the header is back.
+  env.win.innerHeight = 850;
+  env.reads(440, 470);
+  assert.equal(env.classes.has('keyboard'), true, 'fitted upright');
+  assert.equal(short(env), false, 'upright');
+  env.win.innerHeight = 390;
+  env.reads(956, 150);
+  assert.equal(short(env), true, 'on its side again');
+});
+
+test('Android Chrome on its side, its page shrunk by the keyboard, hides the header', () => {
+  const env = screenshotViewport({ navigator: android, width: 915, height: 360 });
+  const box = env.field();
+  env.focus(box);
+  env.reads(915, 180);
+  assert.equal(env.classes.has('keyboard'), false, 'resizes-content: nothing to fit');
+  assert.equal(short(env), true);
+  env.reads(915, 360);
+  assert.equal(short(env), false, 'the keyboard gone, the page tall enough');
+});
+
+test('an iPhone Home Screen app on its side whose saved keyboard fits hides the header', () => {
+  const env = sideViewport({ width: 956, height: 440 });
+  env.type(956, 140);
+  assert.equal(env.styles.get('--vvh'), '140px', 'measured');
+  assert.equal(short(env), true, 'measured');
+  assert.equal(env.blind(), false);
+  env.leave(956, 440);
+  assert.equal(short(env), false, 'left');
+  env.turn(440, 956);
+  env.turn(956, 440);
+  env.type(956, 372);
+  assert.equal(env.styles.get('--vvh'), '140px', 'the saved keyboard fits the sliver');
+  assert.equal(short(env), true, 'remembered');
+  assert.equal(env.blind(), false);
+});
+
+test('upright phones and tablets with their keyboard keep the header', () => {
+  const cases = [
+    ['Android portrait', { navigator: android, width: 412, height: 915 }, 420],
+    ['iPhone 15 Pro portrait', { width: 393, height: 852 }, 456],
+    ['iPhone SE portrait', { navigator: safari, width: 375, height: 548 }, 343],
+    ['iPad landscape', { navigator: { standalone: false, userAgent: 'Macintosh' }, width: 1024, height: 700 }, 360],
+  ];
+  for (const [name, options, visible] of cases) {
+    const env = screenshotViewport(options);
+    env.focus(env.field());
+    env.reads(options.width, visible);
+    assert.equal(short(env), false, name);
+  }
+  // The same Android phone on its side does hide it.
+  const side = screenshotViewport({ navigator: android, width: 915, height: 360 });
+  side.focus(side.field());
+  side.reads(915, 200);
+  assert.equal(short(side), true, 'Android on its side');
+});
+
+test('a short desktop window with a fine pointer keeps the header', () => {
+  const desktop = { userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/140' };
+  for (const coarse of [false, true]) {
+    const env = screenshotViewport({ navigator: desktop, coarse, width: 1200, height: 250 });
+    env.focus(env.field());
+    env.reads(1200, 240);
+    assert.equal(short(env), coarse, `coarse: ${coarse}`);
+  }
+});
+
+test('with the composer at the top (html.blind) the short layout stays off', () => {
+  // A 4-inch iPhone (568x320) Home Screen app launched on its side: its
+  // keyboard reads as a 68 px sliver and the page as 252 px.
+  const env = screenshotViewport({ width: 568, height: 320 });
+  env.focus(env.field());
+  env.reads(568, 252);
+  assert.equal(env.blind(), true);
+  assert.equal(short(env), false, 'blind');
+  // A keyboard that is measured fits: the composer at the bottom, header hidden.
+  env.reads(568, 120);
+  assert.equal(env.blind(), false);
+  assert.equal(short(env), true, 'fitted');
+});
+
+test('leaving the field, even pinch-zoomed or with no resize, brings the header back', () => {
+  const left = screenshotViewport({ navigator: safari, width: 956, height: 390 });
+  const box = left.field();
+  left.focus(box);
+  left.reads(956, 150);
+  assert.equal(short(left), true);
+  box.blur();
+  assert.equal(short(left), true, 'still for a tapped button’s click');
+  left.wait(250);
+  assert.equal(short(left), false, 'left');
+
+  const zoomed = screenshotViewport({ navigator: safari, width: 956, height: 390 });
+  const other = zoomed.field();
+  zoomed.focus(other);
+  zoomed.reads(956, 150);
+  assert.equal(short(zoomed), true);
+  zoomed.vv.scale = 2;
+  zoomed.fire('resize');
+  assert.equal(short(zoomed), true, 'zoomed, still typing');
+  other.blur();
+  assert.equal(short(zoomed), false, 'left while zoomed');
+
+  // A small Android phone on its side, its keyboard hidden with Back and the
+  // field still focused: a tap on the transcript blurs it with no resize.
+  const quiet = screenshotViewport({ navigator: android, width: 640, height: 280 });
+  const field = quiet.field();
+  quiet.focus(field);
+  assert.equal(short(quiet), true, 'focused on a short page');
+  field.blur();
+  assert.equal(short(quiet), false, 'left with no resize');
+  const zoomedAndroid = screenshotViewport({ navigator: android, width: 640, height: 280 });
+  const again = zoomedAndroid.field();
+  zoomedAndroid.focus(again);
+  zoomedAndroid.vv.scale = 2;
+  again.blur();
+  assert.equal(short(zoomedAndroid), false, 'Android, left while zoomed');
+  // Pinch-zoomed it is never set, only cleared.
+  zoomedAndroid.focus(again);
+  assert.equal(short(zoomedAndroid), false, 'focused while zoomed');
+  zoomedAndroid.vv.scale = 1;
+  zoomedAndroid.fire('resize');
+  assert.equal(short(zoomedAndroid), true, 'back at scale 1');
+});
+
+test('the short layout hides the header, the strip and the task pill, and nothing else', () => {
+  for (const hidden of ['html.short .convhead', 'html.short .strip', 'html.short .todo-pill']) assert.match(rule(hidden), /^ ?display: none ?$/, hidden);
+  const named = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, sel]) => /\bshort\b/.test(sel))
+    .map(([, sel, body]) => [sel.split(',').map((s) => s.trim()).sort(), body.trim()]);
+  assert.deepEqual(named, [
+    [['html.short .convhead', 'html.short .strip', 'html.short .todo-pill'], 'display: none'],
+    [['html.short .app'], 'padding-bottom: 0'],
+    [['html.short .queued:empty'], 'padding-bottom: 0'],
+  ]);
+});
+
+// Under a very short visible area (Android Chrome on its side leaves 66 px)
+// html.tight, set with html.short, makes the composer one row: the message and
+// Send, so Send stays above the keyboard.
+const tight = (env) => env.classes.has('tight');
+
+test('Android Chrome on its side with 66 px left above the keyboard makes the composer one row', () => {
+  // Measured on a Pixel 8 on its side: 864 wide, the address bar and the
+  // keyboard leave innerHeight 66 and a visual viewport of 66.3.
+  const env = screenshotViewport({ navigator: android, width: 864, height: 340 });
+  const box = env.field();
+  env.focus(box);
+  assert.equal(tight(env), false, 'no keyboard yet');
+  env.win.innerHeight = 66;
+  env.vv.height = 66.3;
+  env.fire('resize');
+  assert.equal(env.classes.has('keyboard'), false, 'resizes-content: nothing to fit');
+  assert.equal(short(env), true);
+  assert.equal(tight(env), true);
+  box.blur();
+  assert.equal(short(env), false, 'left');
+  assert.equal(tight(env), false, 'left');
+});
+
+test('an iPhone Safari tab on its side fitted at 150 px is one row, at 200 px only short', () => {
+  const env = screenshotViewport({ navigator: safari, width: 956, height: 390 });
+  env.focus(env.field());
+  env.reads(956, 150);
+  assert.equal(env.classes.has('keyboard'), true, 'fitted');
+  assert.equal(short(env), true);
+  assert.equal(tight(env), true);
+  env.reads(956, 200);
+  assert.equal(env.classes.has('keyboard'), true, 'fitted');
+  assert.equal(short(env), true, '200 px');
+  assert.equal(tight(env), false, '200 px');
+});
+
+test('upright phones, a fine pointer and the composer at the top never make it one row', () => {
+  const cases = [
+    ['Android portrait', { navigator: android, width: 412, height: 915 }, 472],
+    ['iPhone 15 Pro portrait', { width: 393, height: 852 }, 456],
+    ['iPhone SE portrait', { navigator: safari, width: 375, height: 548 }, 343],
+  ];
+  for (const [name, options, visible] of cases) {
+    const env = screenshotViewport(options);
+    env.focus(env.field());
+    env.reads(options.width, visible);
+    assert.equal(tight(env), false, name);
+  }
+  const desktop = screenshotViewport({ navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/140' }, coarse: false, width: 1200, height: 100 });
+  desktop.focus(desktop.field());
+  desktop.reads(1200, 90);
+  assert.equal(tight(desktop), false, 'fine pointer');
+  // html.blind on a Home Screen page only 160 px tall on its side.
+  const blind = screenshotViewport({ width: 568, height: 160 });
+  blind.focus(blind.field());
+  blind.reads(568, 150);
+  assert.equal(blind.blind(), true);
+  assert.equal(short(blind), false, 'blind');
+  assert.equal(tight(blind), false, 'blind');
+});
+
+test('the one-row composer goes with the short layout, even pinch-zoomed, and never comes while zoomed', () => {
+  const zoomed = screenshotViewport({ navigator: safari, width: 956, height: 390 });
+  const box = zoomed.field();
+  zoomed.focus(box);
+  zoomed.reads(956, 150);
+  assert.equal(tight(zoomed), true);
+  zoomed.vv.scale = 2;
+  zoomed.fire('resize');
+  assert.equal(tight(zoomed), true, 'zoomed, still typing');
+  box.blur();
+  assert.equal(short(zoomed), false, 'left while zoomed');
+  assert.equal(tight(zoomed), false, 'left while zoomed');
+
+  const android2 = screenshotViewport({ navigator: android, width: 640, height: 120 });
+  const field = android2.field();
+  android2.vv.scale = 2;
+  android2.focus(field);
+  assert.equal(short(android2), false, 'focused while zoomed');
+  assert.equal(tight(android2), false, 'focused while zoomed');
+  android2.vv.scale = 1;
+  android2.fire('resize');
+  assert.equal(short(android2), true, 'back at scale 1');
+  assert.equal(tight(android2), true, 'back at scale 1');
+  field.blur();
+  assert.equal(short(android2), false, 'left with no resize');
+  assert.equal(tight(android2), false, 'left with no resize');
+});
+
+test('the one-row composer keeps the message and Send, hides the rest, and fits in 60 px', () => {
+  for (const hidden of ['html.tight .composer .attach', 'html.tight .composer .cbar', 'html.tight .composer .more', 'html.tight .composer .thumbs']) {
+    assert.match(rule(hidden), /^ ?display: none ?$/, hidden);
+  }
+  assert.match(rule('html.tight .composer .box'), /flex-direction: row/);
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map(([, sel, body]) => [sel.split(',').map((s) => s.trim()), body]);
+  const named = rules.filter(([sels]) => sels.some((s) => /\btight\b/.test(s)));
+  assert.ok(named.length >= 4, 'the html.tight rules exist');
+  // Every rule that names html.tight applies only under it, and none hides the
+  // message or Send, or shrinks Send under 40 px.
+  for (const [sels, body] of named) {
+    for (const sel of sels) {
+      assert.match(sel, /^html\.tight /, sel);
+      if (/display: none/.test(body)) assert.doesNotMatch(sel, /textarea|\.act|\.box|\.ft\b/, sel);
+    }
+    if (sels.some((s) => /\.act\b/.test(s))) assert.doesNotMatch(body, /(width|height):/, 'Send keeps its 44 px');
+  }
+  assert.match(rule('.act'), /width: 44px; height: 44px/);
+  // Its height, from the rules: the composer's padding, the box's border, and
+  // the taller of the message (capped) and Send with the bar's padding.
+  const px = (body, prop) => Number(new RegExp(`(?:^|;)\\s*${prop}: (\\d+)px`).exec(body)?.[1]);
+  const composer = rule('html.tight .composer');
+  const field = rule('html.tight .composer textarea');
+  const ft = px(rule('html.tight .composer .ft'), 'padding');
+  const row = Math.max(px(field, 'max-height'), 44 + 2 * ft);
+  const total = px(composer, 'padding-top') + px(composer, 'padding-bottom') + 2 + row;
+  assert.ok(total <= 60, `${total} px`);
+  assert.match(field, /padding: 10px /, 'one 24 px line in 44 px');
+});
+
+// Measured on Android Chrome on its side (66 px left): the one-row composer sat
+// at 24-78, pushed down by the transcript's own padding (6 + 12 px) and the
+// empty queue's 6 px, so Send's bottom was under the keyboard.
+test('under html.tight only the composer takes height in an empty conversation column', () => {
+  // The transcript keeps no vertical padding: at that size it is all padding.
+  assert.equal(rule('html.tight .tx'), ' padding-top: 0; padding-bottom: 0 ');
+  // An empty queue adds nothing (it has no top padding of its own); one with
+  // messages keeps its padding.
+  assert.match(rule('.queued'), /padding: 0 /);
+  assert.equal(rule('html.short .queued:empty'), ' padding-bottom: 0 ');
+  assert.equal(rule('html.short .queued'), '', 'queued messages keep their room');
+  // The shell's bottom padding (the home indicator's gap) goes: the keyboard covers it.
+  assert.equal(rule('html.short .app'), ' padding-bottom: 0 ');
+  // The other siblings add nothing while empty or hidden: the end card and the
+  // task pill are hidden, the questions have no vertical padding, the stop
+  // error is gone while empty.
+  assert.match(rule('[hidden]'), /display: none !important/);
+  assert.match(rule('.asks'), /padding: 0 max\(/);
+  assert.match(rule('.err:empty'), /display: none/);
+});
+
 test('toolLine gives each tool call one short line: name, subject and result', () => {
   const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n');
   assert.deepEqual(
@@ -5743,6 +6596,227 @@ test('the theme editor fits a 320 px phone: two color columns, 44 px fields', ()
   assert.match(rule('.theme-colors'), /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
   assert.match(rule('.gform input'), /min-height: 44px/);
   assert.match(rule('.opt'), /min-height: 52px/);
+});
+
+// ---------------------------------------------------------------------------
+// The first tap on a control acts while a field is being edited on a touch
+// screen (keepFieldOnTap). Seen on an iPhone: WebKit moved the focus on
+// mousedown, the fit above the keyboard dropped, the composer or the sheet
+// jumped and the click landed elsewhere, so the first tap only closed the
+// keyboard.
+
+// `closest` for the selectors the page asks: tag, .class, [attr] and [attr="value"].
+function closestIn(selector) {
+  const parts = selector.split(',').map((part) => part.trim().match(/^([a-z]*)((?:\.[\w-]+)*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/) ?? assert.fail(`unknown selector ${part}`));
+  const matches = (n) => parts.some(([, tag, classes, attr, value]) => (!tag || n.tagName === tag.toUpperCase()) &&
+    classes.split('.').filter(Boolean).every((cls) => hasClass(n, cls)) &&
+    (!attr || (n.hasAttribute(attr) && (value === undefined || n.getAttribute(attr) === value))));
+  for (let n = this; n; n = n.parent) if (n.tagName && matches(n)) return n;
+  return null;
+}
+
+// Installs the rule on the page's document and returns a tap as a browser runs
+// it: pointerdown, then mousedown, which moves the focus to what was pressed
+// unless prevented, then the click.
+// `coarse` (true or false) gives the document a window whose primary pointer
+// is coarse or fine; left out, the document has no window.
+function tapRule(t, { coarse } = {}) {
+  t.mock.method(Dom.prototype, 'closest', closestIn);
+  const on = {};
+  const view = coarse === undefined ? {} : {
+    defaultView: { matchMedia: (query) => ({ matches: query === '(pointer: coarse)' ? coarse : false }) },
+  };
+  app.keepFieldOnTap({
+    addEventListener: (name, fn, capture) => {
+      assert.equal(capture, true, `${name} listens in the capture phase`);
+      (on[name] ||= []).push(fn);
+    },
+    get activeElement() { return document.activeElement; },
+    ...view,
+  });
+  const fire = (name, extra) => {
+    const event = { type: name, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra };
+    for (const fn of on[name] || []) fn(event);
+    return event;
+  };
+  // `pointerType` is 'touch' when left out; null fires no pointerdown, and
+  // undefined passed explicitly fires one with no pointerType.
+  return async (target, ...given) => {
+    const pointerType = given.length ? given[0] : 'touch';
+    const control = target.closest('button, input, textarea, select, a[href]');
+    let clicks = 0;
+    control?.addEventListener('click', () => { clicks += 1; });
+    if (pointerType !== null) fire('pointerdown', pointerType === undefined ? { target } : { target, pointerType });
+    const down = fire('mousedown', { target });
+    const early = clicks;
+    if (!down.defaultPrevented && control) document.activeElement = control;
+    const focus = document.activeElement;
+    await control?.click();
+    await settle();
+    return { prevented: down.defaultPrevented, focus, early, clicks, control };
+  };
+}
+
+// The composer's controls and the model sheet's, tapped with `pointerType`
+// while the composer (or the sheet's search) is being typed in.
+async function tapComposerAndModels(t, pointerType, expect) {
+  const sent = [];
+  const env = listSheet(t, async (path, request) => {
+    if (path === 'api/command' && request?.method === 'POST') {
+      const { command } = JSON.parse(request.body);
+      sent.push(command);
+      if (command.type === 'get_available_models') return answer({ data: { models: modelList } });
+    }
+    return answer({ ok: true, success: true, data: {} });
+  });
+  env.stream.fire('snapshot', { messages: [], state: { model: { id: 'opus-5.5', name: 'Opus 5.5', provider: 'anthropic' }, thinkingLevel: 'medium', isStreaming: false }, questions: [] });
+  await settle();
+  const tap = tapRule(t);
+  const composer = classed(env.root, 'composer')[0];
+  const field = byTag(composer, 'TEXTAREA')[0];
+  const pill = (label) => ofClass(buttonNamed(env.root, label), 'pill')[0];
+  for (const [name, target] of [
+    ['Send', () => classed(composer, 'act')[0]],
+    ['attach', () => byTag(classed(composer, 'attach')[0], 'SVG')[0]],
+    ['effort chip', () => pill('Effort: medium. Change it')],
+    ['model chip', () => pill('Model: Opus 5.5. Change it')],
+  ]) {
+    field.focus();
+    const tapped = await tap(target(), pointerType);
+    expect(name, tapped, field);
+  }
+  await settle();
+  const body = () => sheetBodyOf(env);
+  assert.equal(countLine(body()), '5 models', 'the model chip opened its sheet');
+  const search = searchField(body());
+  search.focus();
+  await typed(body, 'gem');
+  expect('search clear', await tap(byTag(clearField(body()), 'SVG')[0], pointerType), search);
+  assert.equal(search.value, '', 'the search was cleared');
+  search.focus();
+  await typed(body, 'gpt-5');
+  const row = byTag(listRows(body()).find((li) => rowName(li) === 'GPT-5.2'), 'B')[0];
+  expect('model row', await tap(row, pointerType), search);
+  assert.deepEqual(sent.filter((command) => command.type === 'set_model'), [{ type: 'set_model', provider: 'openai', modelId: 'gpt-5.2' }], 'the model is set once');
+}
+
+for (const pointerType of ['touch', 'pen']) {
+  test(`with a field being edited, a ${pointerType} tap on a control acts once and the field keeps its focus`, async (t) => {
+    await tapComposerAndModels(t, pointerType, (name, tapped, field) => {
+      assert.equal(tapped.prevented, true, `${name}: the mousedown keeps the focus`);
+      assert.equal(tapped.focus, field, `${name}: the field still has the focus when the click comes`);
+      assert.equal(tapped.early, 0, `${name}: the rule clicks nothing itself`);
+      assert.equal(tapped.clicks, 1, `${name}: the click runs once`);
+    });
+  });
+}
+
+test('a mouse click on a control moves the focus as before, even with a field being edited', async (t) => {
+  await tapComposerAndModels(t, 'mouse', (name, tapped) => {
+    assert.equal(tapped.prevented, false, name);
+    assert.equal(tapped.focus, tapped.control, `${name}: the focus went to the control`);
+    assert.equal(tapped.clicks, 1, name);
+  });
+});
+
+// Taps injected by automation and assistive tools on Android Chrome arrive with
+// pointerType '' (measured: the mousedown moved the focus to Send and the
+// keyboard closed). An unknown pointer is a finger only where the primary
+// pointer is coarse; a mouse never is, and touch and pen are on any screen.
+test('a tap of unknown pointer type keeps the field only on a coarse primary pointer; a mouse never does', async (t) => {
+  const { root } = conversationOf(t, { id: 'unknown', state: 'idle', title: 'Unknown', cwd: '/work/x' });
+  const composer = classed(root, 'composer')[0];
+  const field = byTag(composer, 'TEXTAREA')[0];
+  const send = classed(composer, 'act')[0];
+  for (const [name, coarse, pointerType, kept] of [
+    ['"" on a coarse pointer', true, '', true],
+    ['no pointerType on a coarse pointer', true, undefined, true],
+    ['no pointerdown yet on a coarse pointer', true, null, true],
+    ['"" on a fine pointer', false, '', false],
+    ['no pointerdown yet on a fine pointer', false, null, false],
+    ['"" with no window', undefined, '', false],
+    ['mouse on a coarse pointer', true, 'mouse', false],
+    ['touch on a fine pointer', false, 'touch', true],
+    ['pen on a fine pointer', false, 'pen', true],
+  ]) {
+    const tap = tapRule(t, { coarse });
+    field.focus();
+    const tapped = await tap(send, pointerType);
+    assert.equal(tapped.prevented, kept, `${name}: prevented`);
+    assert.equal(tapped.focus, kept ? field : send, `${name}: focus`);
+    assert.equal(tapped.clicks, 1, `${name}: the click runs once`);
+  }
+});
+
+test('the New bot sheet’s Cancel and Create act on the first tap while its name is being typed', async (t) => {
+  const posts = [];
+  const env = openCreate(t, createRoute((body) => {
+    posts.push(body);
+    return answer({ machine: 'one', bot: { id: '0123456789abcdef', name: 'Notes', cwd: '/Users/me/work', instructions: 'Keep the notes tidy.' } });
+  }));
+  await settle();
+  const tap = tapRule(t);
+  await buttonNamed(env.root, 'New bot').click();
+  const nameField = () => byTag(sheetOf(env), 'INPUT').find((el) => el.getAttribute('type') === 'text');
+  nameField().focus();
+  const cancel = await tap(byTag(sheetOf(env), 'BUTTON').find((b) => textOf(b) === 'Cancel'));
+  assert.equal(cancel.prevented, true);
+  assert.equal(cancel.clicks, 1);
+  assert.equal(sheetOf(env), undefined, 'Cancel closed the sheet on the first tap');
+  await buttonNamed(env.root, 'New bot').click();
+  await chooseWork(env);
+  const { field } = await fillText(env);
+  field.focus();
+  const create = buttonNamed(sheetOf(env), 'Create bot');
+  const tapped = await tap(byTag(create, 'SPAN')[0]);
+  assert.equal(tapped.prevented, true);
+  assert.equal(tapped.focus, field);
+  assert.equal(tapped.clicks, 1);
+  await settle();
+  assert.deepEqual(posts, [{ machine: 'one', name: 'Notes', cwd: '/Users/me/work', instructions: 'Keep the notes tidy.' }], 'one create');
+  assert.equal(sheetOf(env), undefined, 'the sheet closes on the bot it made');
+});
+
+test('a tap on another field, with nothing being edited, or on transcript text is left to the browser', async (t) => {
+  const { root } = conversationOf(t, { id: 'tap', state: 'idle', title: 'Tap', cwd: '/work/x' });
+  const tap = tapRule(t);
+  const composer = classed(root, 'composer')[0];
+  const field = byTag(composer, 'TEXTAREA')[0];
+  const send = classed(composer, 'act')[0];
+  const make = (tag, attrs = {}) => {
+    const el = new Dom(tag);
+    for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+    return el;
+  };
+  // Another field, a select, and a field inside its label take the focus as before.
+  const label = make('label');
+  const labelled = make('input', { type: 'search' });
+  label.append(labelled);
+  for (const [name, other] of [['input', make('input', { type: 'text' })], ['textarea', make('textarea')], ['select', make('select')], ['labelled input', labelled]]) {
+    field.focus();
+    const tapped = await tap(other);
+    assert.equal(tapped.prevented, false, name);
+    assert.equal(tapped.focus, other, `${name} has the focus`);
+  }
+  // Nothing being edited: no focus, a button, a read-only field, a checkbox.
+  const readOnly = make('input', { type: 'text' });
+  readOnly.readOnly = true;
+  const checkbox = make('input');
+  checkbox.type = 'checkbox';
+  for (const [name, focused] of [['nothing', null], ['a button', make('button')], ['a read-only field', readOnly], ['a checkbox', checkbox]]) {
+    document.activeElement = focused;
+    assert.equal((await tap(send)).prevented, false, name);
+  }
+  // Plain transcript text is no control: its tap still dismisses the keyboard.
+  field.focus();
+  field.blur = () => { document.activeElement = null; };
+  const tx = classed(root, 'tx')[0];
+  const text = make('p');
+  tx.append(text);
+  document.getSelection = () => ({ isCollapsed: true });
+  assert.equal((await tap(text)).prevented, false);
+  await tx.fire('click', { target: text });
+  assert.equal(document.activeElement, null, 'the keyboard goes');
 });
 
 test('question cards give way when the conversation column runs short', () => {

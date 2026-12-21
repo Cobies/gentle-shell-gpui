@@ -5370,7 +5370,71 @@ async function pushTest() {
 // the app is relaunched. An iPhone Home Screen app then reuses the visible
 // height it really measured at this width, remembered across launches. A
 // hardware keyboard's bar after a rotation looks the same and is fitted too.
+//
+// On its side that app reports its keyboard as such a bar (440 -> 372 on an
+// iPhone 17 Pro Max) or not at all, while only ~150 px stay visible above it:
+// nothing it reports places the composer there. While a field is being edited
+// with a finger on its side and no keyboard is fitted, html.blind puts the
+// composer at the top instead (app.css). Never upright, where the remembered
+// keyboard fits; leaving the field or turning upright brings everything back.
+//
+// A screenshot in an iPhone Home Screen app hides the keyboard but leaves its
+// accessory bar on the page, the field still focused. No reading names it, but
+// the order does: the window loses the focus as the screenshot's preview opens,
+// and once it has it back the page is taller than when it lost it, however far
+// off the readings are. (The attach menu takes the window's focus too, but there
+// the keyboard goes while it is still away, and leaves no bar.)
+// Nothing removes that bar on its own: WebKit only reloads the keyboard's views
+// for a focus made while the page is being touched. So upright the page is
+// fitted above it (ACCESSORY_BAR; on its side html.blind already has the composer
+// at the top), and the first finger on the page takes it away (mend). As it
+// lifts, the focus goes to a hidden field with inputmode "none", so the bar goes
+// and no keyboard comes up; MEND_WAIT later, the tap's own click over, that field
+// is taken out and the page is whole again. Nothing moves until then, so the tap
+// lands where it was aimed. A finger on a field is left alone: its own tap brings
+// the keyboard back. Safari tabs, iPads and other browsers get none of this.
+//
+// On any phone on its side the keyboard leaves ~110-250 px in sight (the fitted
+// height, or the page itself where it shrinks: Android's resizes-content, a
+// Home Screen app), and the header, the working strip and the task pill would
+// take most of it. While a field is being edited with a finger there, and
+// html.blind is not already moving the composer, html.short hides those three
+// (app.css); the composer stays at the bottom above the keyboard and no height
+// changes. Leaving the field, even pinch-zoomed, brings them back: html.short
+// follows focusin and focusout in every browser, since a field can be left
+// with no resize (an Android keyboard already hidden with Back).
+//
+// Under html.short, a visible height under TIGHT_VIEW (Android Chrome on its
+// side keeps only ~66 px above its keyboard, its address bar included) also
+// sets html.tight: the composer is one row, the message and Send, with attach,
+// the bar of options and the images out of the way (app.css). It goes with
+// html.short, so leaving the field brings them back, and is never set while
+// pinch-zoomed.
 const KEYBOARD_KEY = 'gentle-shell.keyboard';
+// Set once the phone turned: WebKit's readings stay off until the app is opened
+// anew, page reloads included, which is as long as sessionStorage lives.
+const ROTATED_KEY = 'gentle-shell.keyboard-rotated';
+// The visible height under which html.short applies: every phone on its side
+// with its keyboard is under it (~110-250 px), while upright phones with their
+// keyboard (an iPhone SE's Safari ~340 px, an iPhone 15 Pro ~456 px) and
+// tablets on their side with theirs (~350 px and up) stay over it.
+const SHORT_VIEW = 300;
+// The visible height under which html.tight applies: the full composer is
+// about 108 px, so under 170 px it leaves the transcript less than two lines.
+const TIGHT_VIEW = 170;
+// The keyboard's accessory bar: the inset iOS itself reports for it (852 -> 784
+// on an iPhone 15 Pro; 956 -> 888 upright and 440 -> 372 on its side on an
+// iPhone 17 Pro Max).
+const ACCESSORY_BAR = 68;
+// How long the page stays put after the touch that takes the bar away, in ms:
+// enough for that tap's click.
+const MEND_WAIT = 350;
+// A field being typed in, which on a touch screen brings up the keyboard.
+function editingField(field) {
+  return Boolean(field?.isContentEditable || (!field?.readOnly &&
+    (field?.tagName === 'TEXTAREA' || (field?.tagName === 'INPUT' &&
+      !/^(button|checkbox|radio|range|file|submit|reset|color|date|time)$/.test(field.type)))));
+}
 export function fitKeyboard(win = globalThis.window) {
   const vv = win?.visualViewport;
   if (!vv) return;
@@ -5390,6 +5454,56 @@ export function fitKeyboard(win = globalThis.window) {
   // and the tap only closes the keyboard. Keep the fit until the click lands.
   let holding = 0;
   const HOLD_MS = 250;
+  let above = 0; // the height of the last fit
+  let blinded = false; // html.blind is applied
+  let away = false; // the window lost the focus while a field was edited
+  let before = 0; // the visible height then (0: nothing to compare with)
+  let gone = false; // the keyboard went meanwhile, the field still being edited
+  let bar = false; // and left its bar behind
+  let mended = null; // ends the removal of the bar under way (null: none is)
+  const zoomed = () => Boolean(vv.scale && Math.abs(vv.scale - 1) > 0.01);
+  // html.short and html.tight; pinch-zoomed they are only ever cleared.
+  const shorten = () => {
+    const visible = fitted ? above : win.innerHeight || 0;
+    const short = !blinded && editingField(doc.activeElement) &&
+      win.matchMedia?.('(pointer: coarse)')?.matches === true && visible > 0 && visible < SHORT_VIEW;
+    if (short && zoomed()) return;
+    root.classList.toggle('short', short);
+    root.classList.toggle('tight', short && visible < TIGHT_VIEW);
+  };
+  const onField = (event) => Boolean(event?.target?.closest?.(TAP_FIELD));
+  // Takes away the bar a screenshot left, at the end of a touch (see above).
+  const mend = (event) => {
+    if (mended || !gone) return;
+    if (onField(event)) {
+      // Its keyboard is coming. After a turn it can read the same as its bar
+      // alone: with nothing to compare with, only this tap tells.
+      win.setTimeout(() => {
+        if (vv.height <= before + 2 || !before) gone = false;
+        fit();
+      }, MEND_WAIT);
+      return;
+    }
+    if (!bar) return;
+    gone = false;
+    before = 0;
+    const helper = doc.createElement('input');
+    helper.setAttribute('inputmode', 'none');
+    helper.setAttribute('tabindex', '-1');
+    helper.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px';
+    const end = () => {
+      if (mended !== end) return;
+      // Still under way while the focus leaves: no wait for another click.
+      helper.blur();
+      helper.remove();
+      mended = null;
+      fit();
+    };
+    mended = end;
+    doc.body.append(helper);
+    helper.focus({ preventScroll: true });
+    win.setTimeout(end, MEND_WAIT);
+  };
   const full = new Map(); // width -> the page's height with nothing editable focused
   let saved = {}; // width -> { full, height } of a keyboard really measured
   if (phone) {
@@ -5398,6 +5512,13 @@ export function fitKeyboard(win = globalThis.window) {
     } catch {
       saved = {};
     }
+    try {
+      rotated = win.sessionStorage?.getItem(ROTATED_KEY) === '1';
+    } catch {
+      // Storage refused: known only until the page is loaded again.
+    }
+    // Loaded again, the page itself can read a bar short of its real height.
+    if (rotated) for (const [at, entry] of Object.entries(saved)) full.set(Number(at), entry.full);
   }
   const remember = (entry) => {
     if (saved[width]?.full === entry.full && saved[width]?.height === entry.height) return;
@@ -5409,15 +5530,35 @@ export function fitKeyboard(win = globalThis.window) {
     }
   };
   const fit = (event) => {
-    if (vv.scale && Math.abs(vv.scale - 1) > 0.01) return;
+    if (mended) return;
+    const editing = editingField(doc.activeElement);
+    // On its side: an installed iPhone's layout shrinks with the keyboard but
+    // stays wider than tall (956x372).
+    const blind = phone && editing && win.innerWidth > win.innerHeight &&
+      win.matchMedia?.('(pointer: coarse)')?.matches === true;
+    if (event?.type === 'focusout') {
+      before = 0;
+      gone = false;
+    }
+    if (zoomed()) {
+      // Pinch-zoomed nothing is fitted, but the field left or the phone turned
+      // upright, the header comes back.
+      if (!blind) {
+        root.classList.toggle('blind', false);
+        blinded = false;
+      }
+      shorten();
+      return;
+    }
     if (win.innerWidth !== width) {
       width = win.innerWidth;
       tallest = 0;
+      before = 0;
     }
-    const field = doc.activeElement;
-    const editing = field?.isContentEditable || (!field?.readOnly &&
-      (field?.tagName === 'TEXTAREA' || (field?.tagName === 'INPUT' &&
-        !/^(button|checkbox|radio|range|file|submit|reset|color|date|time)$/.test(field.type))));
+    if (before && !gone && vv.height > before + 2) {
+      gone = true;
+      bar = !away;
+    }
     if (editing && holding) {
       win.clearTimeout(holding);
       holding = 0;
@@ -5450,11 +5591,14 @@ export function fitKeyboard(win = globalThis.window) {
       const drop = page - vv.height;
       const entry = saved[width];
       if (drop > 150) {
+        gone = false;
         height = vv.height;
         // Once rotated, WebKit's numbers can be off by a bar until relaunch:
         // only learn from before, and never fit taller than that.
         if (phone && !rotated) remember({ full: page, height });
         else if (phone && entry?.full === page) height = Math.min(height, entry.height);
+      } else if (gone) {
+        if (bar && win.innerWidth <= win.innerHeight) height = page - ACCESSORY_BAR;
       } else if (phone && rotated && drop >= 44 && entry?.full === page &&
                  entry.height < vv.height && Math.abs(vv.height - win.innerHeight) < 1) {
         height = entry.height;
@@ -5462,7 +5606,11 @@ export function fitKeyboard(win = globalThis.window) {
     }
     if (!(holding && !editing)) {
       fitted = height > 0;
+      above = height;
+      blinded = blind && !fitted;
       root.classList.toggle('keyboard', fitted);
+      root.classList.toggle('blind', blinded);
+      shorten();
       if (height) root.style.setProperty('--vvh', `${height}px`);
       else root.style.removeProperty('--vvh');
     }
@@ -5477,16 +5625,71 @@ export function fitKeyboard(win = globalThis.window) {
     for (const name of ['pageshow', 'resize', 'scroll']) win.addEventListener(name, fit);
     win.addEventListener('orientationchange', () => {
       rotated = true;
+      try {
+        if (phone) win.sessionStorage?.setItem(ROTATED_KEY, '1');
+      } catch {
+        // As above.
+      }
       fit();
     });
+    if (phone) {
+      doc.addEventListener('touchend', mend, { capture: true, passive: true });
+      doc.addEventListener('touchstart', (event) => {
+        // Touched with nothing gone: the window came back with its keyboard.
+        if (!gone) before = 0;
+        // A finger on a field is about to type: over at once.
+        if (onField(event)) mended?.();
+      }, { capture: true, passive: true });
+      win.addEventListener('blur', () => {
+        if (mended || gone || !editingField(doc.activeElement)) return;
+        away = true;
+        before = vv.height;
+      });
+      win.addEventListener('focus', () => { away = false; });
+      // Another app in front: iOS brings the keyboard back by itself.
+      doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'hidden') before = 0; });
+    }
+  } else {
+    // Elsewhere only html.short follows the focus: the fit itself stays on the
+    // visual viewport's own events.
+    for (const name of ['focusin', 'focusout']) doc.addEventListener?.(name, shorten);
   }
   fit();
+}
+
+// Tapping a control while typing leaves the keyboard up. On a touch screen the
+// browser moves the focus to it on mousedown, which closes the keyboard: Send
+// would end the typing. The field keeps the focus instead and the click still
+// runs; a control that moves the focus itself does so in its click. A mouse, a
+// tap on another field and a tap with nothing being edited are the browser's as
+// before. A pointer of unknown type ('' or none, as taps injected by automation
+// and assistive tools arrive on Android Chrome, or no pointerdown seen yet) is a
+// finger only where the primary pointer is coarse; touch and pen are fingers on
+// any screen.
+const TAP_CONTROL = 'button, [role="button"], [role="option"], [role="menuitem"], [role="tab"], a[href], summary, label';
+const TAP_FIELD = 'input, textarea, select, [contenteditable]';
+export function keepFieldOnTap(doc = globalThis.document) {
+  if (!doc?.addEventListener) return;
+  let pointer = '';
+  doc.addEventListener('pointerdown', (e) => {
+    pointer = e.pointerType ?? '';
+  }, true);
+  const finger = () => pointer === 'touch' || pointer === 'pen' ||
+    (pointer === '' && doc.defaultView?.matchMedia?.('(pointer: coarse)')?.matches === true);
+  doc.addEventListener('mousedown', (e) => {
+    if (!finger()) return;
+    if (!editingField(doc.activeElement)) return;
+    const target = e.target;
+    if (typeof target?.closest !== 'function' || !target.closest(TAP_CONTROL) || target.closest(TAP_FIELD)) return;
+    e.preventDefault();
+  }, true);
 }
 
 // ---------------------------------------------------------------------------
 
 function boot() {
   fitKeyboard();
+  keepFieldOnTap();
   events = openEvents();
   for (const name of ['online', 'focus']) window.addEventListener(name, reviveAll);
   document.addEventListener('visibilitychange', () => {
