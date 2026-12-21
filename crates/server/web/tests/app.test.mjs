@@ -5744,3 +5744,11 @@ test('the theme editor fits a 320 px phone: two color columns, 44 px fields', ()
   assert.match(rule('.gform input'), /min-height: 44px/);
   assert.match(rule('.opt'), /min-height: 52px/);
 });
+
+test('question cards give way when the conversation column runs short', () => {
+  // Capped at 55dvh but rigid, they pushed the composer under the keyboard
+  // (Android Chrome upright: 9 px; on its side most of it): they shrink and
+  // scroll inside themselves instead.
+  assert.match(rule('.asks'), /flex: 0 1 auto/);
+  assert.match(rule('.asks'), /overflow-y: auto/);
+});

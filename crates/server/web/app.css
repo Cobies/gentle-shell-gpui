@@ -540,8 +540,10 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .ended .btn { width: auto; justify-self: start }
 .ended:not(.card) { margin-left: max(var(--gap), calc((100% - var(--col)) / 2)); margin-right: max(var(--gap), calc((100% - var(--col)) / 2)) }
 
-/* A pending question or permission */
-.asks { flex: none; max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; padding: 0 max(var(--gap), calc((100% - var(--col)) / 2)); display: grid; gap: var(--gutter) }
+/* A pending question or permission. It gives way when the column runs short
+   (the keyboard up, a phone on its side): the composer stays in sight and the
+   cards scroll inside themselves. */
+.asks { flex: 0 1 auto; max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; padding: 0 max(var(--gap), calc((100% - var(--col)) / 2)); display: grid; gap: var(--gutter) }
 .ask { display: grid; gap: var(--gap); padding: var(--inset); border-radius: var(--panel-radius); background: var(--surface); border: 1px solid color-mix(in srgb, var(--warning) 42%, transparent) }
 .ask .qh { display: flex; align-items: center; gap: 6px; font-size: var(--meta-size); font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--warning) }
 .ask .q { font-size: var(--title-size); font-weight: 650; line-height: 1.3; overflow-wrap: anywhere }
