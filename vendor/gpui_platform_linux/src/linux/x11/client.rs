@@ -766,7 +766,8 @@ impl X11Client {
                 if done {
                     calloop::timer::TimeoutAction::Drop
                 } else {
-                    calloop::timer::TimeoutAction::ToInstant(instant + GLIDE_FRAME)
+                    let _ = instant;
+                    calloop::timer::TimeoutAction::ToInstant(Instant::now() + GLIDE_FRAME)
                 }
             },
         ) {

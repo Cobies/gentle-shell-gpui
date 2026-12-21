@@ -2,23 +2,27 @@
 //!
 //! Linux desktops glide a wheel notch (GTK, Chromium) instead of teleporting
 //! the content, while GPUI delivers a whole notch as one `ScrollEvent`. The
-//! X11 backend keeps the pending line delta and emits it as fractional
-//! `Lines` events on a frame-paced timer with an exponential ease-out, so
-//! every scroll surface (the app's own areas, GPUI lists and raw overflow
-//! containers) gets the same fluid glide. Continuous input (touchpads,
-//! high-resolution wheels) is applied as it arrives so it stays attached to
-//! the fingers.
+//! X11 backend keeps the pending line delta and emits it in small, bounded
+//! steps on a steady timer with an exponential ease-out. Bounding both the
+//! queue and each step keeps rapid wheel bursts smooth instead of turning
+//! queued notches into one huge jump or a long delayed tail. Continuous input
+//! (touchpads, high-resolution wheels) is applied as it arrives so it stays
+//! attached to the fingers.
 
 use std::time::Duration;
 
-/// One display frame at 60 Hz between glide steps.
-pub(crate) const GLIDE_FRAME: Duration = Duration::from_millis(16);
-/// Time constant of the ease-out: ~41 % of the pending delta leaves in the
-/// first frame, ~90 % by 80 ms.
-const GLIDE_TIME_CONSTANT_SECS: f32 = 0.030;
-/// Largest catch-up step after a stalled frame, so a delayed timer never
-/// teleports the content.
-const GLIDE_MAX_STEP_SECS: f32 = 0.050;
+/// Timer step: two steps per 60 Hz frame keep frame-to-frame motion even.
+pub(crate) const GLIDE_FRAME: Duration = Duration::from_millis(8);
+/// Time constant of the ease-out: ~22 % of the pending delta leaves per
+/// 8 ms step, ~90 % within 90 ms.
+const GLIDE_TIME_CONSTANT_SECS: f32 = 0.032;
+/// Largest delta (in lines) one step may emit. At two steps per 60 Hz frame
+/// this caps the scroll at ~120 px per frame (~7,200 px/s), so a burst
+/// never teleports the content across the screen.
+const GLIDE_MAX_STEP_LINES: f32 = 2.0;
+/// Largest pending delta kept for both axes together. Excess notches from a
+/// fast spin are dropped instead of building a multi-second delayed tail.
+const GLIDE_MAX_PENDING_LINES: f32 = 16.0;
 /// Remainder under which the rest is emitted at once, ending the glide.
 const GLIDE_EPSILON_LINES: f32 = 0.01;
 
@@ -32,12 +36,13 @@ pub(crate) struct Glide {
 impl Glide {
     /// Adds a wheel delta (in lines) to the pending glide. Opposite
     /// directions cancel, so reversing turns around from the current spot.
+    /// Pending movement is capped so a burst cannot queue an endless tail.
     pub(crate) fn add(&mut self, x: f32, y: f32) {
         if x == 0.0 && y == 0.0 {
             return;
         }
-        self.x += x;
-        self.y += y;
+        self.x = (self.x + x).clamp(-GLIDE_MAX_PENDING_LINES, GLIDE_MAX_PENDING_LINES);
+        self.y = (self.y + y).clamp(-GLIDE_MAX_PENDING_LINES, GLIDE_MAX_PENDING_LINES);
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -50,10 +55,20 @@ impl Glide {
         if !self.is_active() {
             return None;
         }
-        let elapsed = elapsed.as_secs_f32().clamp(0.001, GLIDE_MAX_STEP_SECS);
+        let elapsed = elapsed.as_secs_f32().clamp(0.001, 0.1);
         let keep = (-elapsed / GLIDE_TIME_CONSTANT_SECS).exp();
         let mut x = self.x * (1.0 - keep);
         let mut y = self.y * (1.0 - keep);
+        // Cap the step, allowing a slightly larger catch-up after a delayed
+        // timer but never a teleport.
+        let frames = (elapsed / GLIDE_FRAME.as_secs_f32()).clamp(1.0, 2.0);
+        let limit = GLIDE_MAX_STEP_LINES * frames;
+        let largest = x.abs().max(y.abs());
+        if largest > limit {
+            let scale = limit / largest;
+            x *= scale;
+            y *= scale;
+        }
         self.x -= x;
         self.y -= y;
         if self.x.abs() < GLIDE_EPSILON_LINES && self.y.abs() < GLIDE_EPSILON_LINES {
@@ -86,7 +101,8 @@ mod tests {
     #[test]
     fn a_notch_glides_over_frames_and_keeps_its_total() {
         let mut glide = Glide::default();
-        glide.add(0.0, -4.0);
+        let lines = crate::linux::platform::SCROLL_LINES;
+        glide.add(0.0, -lines);
         let mut steps = Vec::new();
         while let Some(step) = glide.step(GLIDE_FRAME) {
             steps.push(step);
@@ -95,11 +111,9 @@ mod tests {
         assert!(steps.len() > 2, "a notch should glide over several frames");
         let first = steps[0].1.abs();
         assert!(
-            (1.0..2.5).contains(&first),
-            "first frame should start quickly: {first}"
+            (0.5..GLIDE_MAX_STEP_LINES).contains(&first),
+            "first step should start quickly and stay bounded: {first}"
         );
-        // The last step flushes the sub-epsilon remainder, so it may be a
-        // hair larger than the step before it; the body of the glide eases out.
         let body = &steps[..steps.len().saturating_sub(1)];
         for pair in body.windows(2) {
             assert!(
@@ -109,9 +123,32 @@ mod tests {
         }
         let total: f32 = steps.iter().map(|step| step.1).sum();
         assert!(
-            (total + 4.0).abs() < 1e-3,
+            (total + lines).abs() < 1e-3,
             "the notch total should be preserved: {total}"
         );
+    }
+
+    #[test]
+    fn rapid_bursts_are_bounded_and_do_not_queue_an_endless_tail() {
+        let mut glide = Glide::default();
+        glide.add(0.0, -GLIDE_MAX_PENDING_LINES * 10.0);
+        let mut total = 0.0;
+        let mut steps = 0;
+        while let Some((x, y)) = glide.step(GLIDE_FRAME) {
+            assert_eq!(x, 0.0);
+            assert!(
+                y.abs() <= GLIDE_MAX_STEP_LINES + 1e-3,
+                "one step must stay bounded: {y}"
+            );
+            total += y;
+            steps += 1;
+            assert!(steps < 100);
+        }
+        assert!(
+            (total + GLIDE_MAX_PENDING_LINES).abs() < 1e-3,
+            "pending movement is capped: {total}"
+        );
+        assert!(steps <= 40, "the capped queue drains briefly: {steps}");
     }
 
     #[test]
@@ -140,15 +177,16 @@ mod tests {
 
     #[test]
     fn glide_preserves_total_after_stalled_and_short_frames() {
-        for ms in [1u64, 16, 33, 50, 1000] {
+        for ms in [1u64, 8, 16, 33, 50, 1000] {
             let mut glide = Glide::default();
-            glide.add(0.0, -4.0);
+            glide.add(0.0, -5.0);
             let mut sum = 0.0f32;
             while let Some((x, y)) = glide.step(Duration::from_millis(ms)) {
                 assert_eq!(x, 0.0);
                 sum += y;
+                assert!(y.abs() <= 2.0 * GLIDE_MAX_STEP_LINES + 1e-3);
             }
-            assert!((sum + 4.0).abs() < 1e-4, "{ms} ms: {sum}");
+            assert!((sum + 5.0).abs() < 1e-4, "{ms} ms: {sum}");
         }
     }
 
@@ -164,7 +202,7 @@ mod tests {
     #[test]
     fn classifies_notches_and_continuous_deltas() {
         let lines = crate::linux::platform::SCROLL_LINES;
-        assert_eq!(lines, 4.0);
+        assert_eq!(lines, 5.0);
         assert!(is_discrete_notch(0.0, -lines * 0.9));
         assert!(!is_discrete_notch(0.0, -lines * 0.8999));
         assert!(is_discrete_notch(-2.0 * lines, 0.0));
