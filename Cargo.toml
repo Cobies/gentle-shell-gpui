@@ -29,6 +29,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # which zed-xim 0.4.0-zed (`^0.3`) can't use; no 0.3.x fix is published:
 # https://github.com/Riey/xim-rs/issues/57
 xim-ctext = { path = "vendor/xim-ctext" }
+# 0.3.0 glides Linux wheel notches as one abrupt jump and converts cumulative
+# X11 scroll valuators through f32, which drops small movements at large
+# positions. The local copy keeps the fixed-point subtraction (upstream issue #835, PR #836)
+# and eases discrete notches over a few frames so X11/XWayland scrolling feels
+# fluid; the wheel step is four lines (~100 px) instead of three.
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 
 [profile.dev]
 debug = "line-tables-only"
