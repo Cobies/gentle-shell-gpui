@@ -526,21 +526,42 @@ impl ProfilesView {
     /// Switches the list density and saves it; when the save fails the list
     /// stays as it is on disk and the error shows in the status line.
     fn toggle_compact(&mut self, cx: &mut Context<Self>) {
-        let saved = match crate::shared::themes::store_path() {
-            Some(path) => compact::save_toggle(self.compact, |c| compact::write_compact(&path, c)),
-            // No app data dir: nothing to save to, keep the choice for this run.
-            None => Ok(!self.compact),
-        };
-        match saved {
-            Ok(compact) => self.compact = compact,
-            Err((compact, err)) => {
+        match crate::shared::themes::store_path() {
+            Some(path) => {
+                self.toggle_compact_with(|compact| compact::write_compact(&path, compact), cx)
+            }
+            None => {
+                // No app data dir: nothing to save to, keep the choice for
+                // the rest of the run.
+                let compact = !self.compact;
+                compact::remember(compact);
                 self.compact = compact;
-                self.error = Some(format!(
-                    "{}: {err}",
-                    language::text(cx, "profiles.error.compact_save")
-                ));
             }
         }
         cx.notify();
+    }
+
+    /// Toggles the density with `save`: on success the new density, on
+    /// failure the previous one and the error in the status line (`say`),
+    /// never the fatal `error` that would replace the list and hide the
+    /// footer with Retry.
+    pub(in crate::features::profiles) fn toggle_compact_with(
+        &mut self,
+        save: impl FnOnce(bool) -> std::io::Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        match compact::save_toggle(self.compact, save) {
+            Ok(compact) => self.compact = compact,
+            Err((compact, err)) => {
+                self.compact = compact;
+                self.say(
+                    format!(
+                        "{}: {err}",
+                        language::text(cx, "profiles.error.compact_save")
+                    ),
+                    crate::features::profiles::Tone::Bad,
+                );
+            }
+        }
     }
 }

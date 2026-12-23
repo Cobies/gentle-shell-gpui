@@ -464,9 +464,12 @@ impl ProfilesView {
             claude_accounts: None,
             _accounts_read: Task::ready(()),
             selected: None,
-            compact: crate::shared::themes::store_path()
-                .as_deref()
-                .is_some_and(compact::read_compact),
+            compact: compact::initial(
+                crate::shared::themes::store_path()
+                    .as_deref()
+                    .map(compact::read_compact),
+                compact::session_compact,
+            ),
             stored: Routing::default(),
             draft: Routing::default(),
             stored_mode: OrchestratorMode::default(),
