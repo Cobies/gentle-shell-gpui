@@ -14,18 +14,18 @@ pub fn first_line(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// `text` with terminal styling removed: ANSI escape sequences (colors, OSC
-/// hyperlinks) and control characters other than a tab never reach a label or
-/// a tooltip.
+/// `text` with terminal styling removed: ANSI escape sequences (colors, and
+/// strings such as OSC hyperlinks with their payload) and control characters
+/// other than a tab or a line break never reach a label or a tooltip.
 pub fn plain(text: &str) -> String {
     static ESCAPES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]",
+            r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]",
         )
         .expect("valid ANSI escape pattern")
     });
     static CONTROLS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"[\x00-\x08\x0b-\x1f\x7f]").expect("valid control pattern")
+        regex::Regex::new(r"[\p{Cc}&&[^\t\n]]").expect("valid control pattern")
     });
     CONTROLS
         .replace_all(&ESCAPES.replace_all(text, ""), "")
@@ -66,8 +66,10 @@ mod tests {
         );
         // A hyperlink (OSC 8) and a stray carriage return leave no trace.
         assert_eq!(plain("\x1b]8;;https://x\x07name\x1b]8;;\x07\r"), "name");
-        // A tab stays: log lines line their columns up with it.
-        assert_eq!(plain("a\tb\x1b[0m"), "a\tb");
+        // So does a device control string, payload included.
+        assert_eq!(plain("\x1bPqdata\x1b\\ready\u{85}"), "ready");
+        // A tab and a line break stay: they lay the text out.
+        assert_eq!(plain("a\tb\nc\x1b[0m"), "a\tb\nc");
         // Text without styling is untouched.
         assert_eq!(plain("plain text"), "plain text");
     }

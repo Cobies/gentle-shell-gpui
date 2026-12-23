@@ -264,6 +264,32 @@ fn blocked_tasks_stay_in_the_list_without_a_notice(cx: &mut TestAppContext) {
     }
 }
 
+/// #1364: a status written for a terminal is kept as plain text, and one that
+/// is only styling clears the key like an empty one.
+#[gpui::test]
+fn an_extension_status_loses_its_terminal_styling(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let mut status = |text: &str| {
+        let request = UiRequest {
+            id: "ui-1".into(),
+            timeout: None,
+            method: UiMethod::SetStatus {
+                key: "usage".into(),
+                text: Some(text.into()),
+            },
+        };
+        view.update_in(cx, |view, window, cx| {
+            view.handle_batch([pi_rpc::Incoming::Ui(request)], window, cx);
+            view.extension.statuses.get("usage").cloned()
+        })
+    };
+    assert_eq!(
+        status("\x1b[2mclaude\x1b[22;39m 3%").as_deref(),
+        Some("claude 3%")
+    );
+    assert_eq!(status("\x1b[0m"), None);
+}
+
 /// What the composer holds.
 fn composer_text(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())

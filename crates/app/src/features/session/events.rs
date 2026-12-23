@@ -384,16 +384,17 @@ impl SessionView {
                     }
                 }
             }
-            UiMethod::SetStatus { key, text } => match text.filter(|t| !t.trim().is_empty()) {
+            // TUI-oriented agents color their status: everything that reads one
+            // reads plain text, and one with nothing but styling is none.
+            UiMethod::SetStatus { key, text } => match text
+                .map(|t| gentle_core::text::plain(&t))
+                .filter(|t| !t.trim().is_empty())
+            {
                 Some(text) => {
                     if key == "gentle:mode" {
                         self.mode = gentle_core::gentle_state::PermissionMode::from_status(&text);
                     }
-                    // TUI-oriented agents color their status: the tooltip and
-                    // the memory chip read plain text, never escape codes.
-                    self.extension
-                        .statuses
-                        .insert(key, gentle_core::text::plain(&text));
+                    self.extension.statuses.insert(key, text);
                 }
                 None => {
                     self.extension.statuses.remove(&key);
