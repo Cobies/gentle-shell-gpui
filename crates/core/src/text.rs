@@ -14,13 +14,13 @@ pub fn first_line(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// `text` with terminal styling removed: ANSI escape sequences (colors, and
-/// strings such as OSC hyperlinks with their payload) and control characters
+/// `text` with terminal styling removed: complete ANSI escape sequences (colors,
+/// and strings such as OSC hyperlinks with their payload) and control characters
 /// other than a tab or a line break never reach a label or a tooltip.
 pub fn plain(text: &str) -> String {
     static ESCAPES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]",
+            r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]",
         )
         .expect("valid ANSI escape pattern")
     });
@@ -64,6 +64,8 @@ mod tests {
             plain("\x1b[39m\x1b[2mclaude\x1b[22;39m \x1b[38;5;5m3%\x1b[39m"),
             "claude 3%"
         );
+        // A 24-bit color, its parts split by colons.
+        assert_eq!(plain("\x1b[38:2::1:2:3m3%\x1b[m"), "3%");
         // A hyperlink (OSC 8) and a stray carriage return leave no trace.
         assert_eq!(plain("\x1b]8;;https://x\x07name\x1b]8;;\x07\r"), "name");
         // So does a device control string, payload included.

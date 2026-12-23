@@ -269,25 +269,38 @@ fn blocked_tasks_stay_in_the_list_without_a_notice(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_extension_status_loses_its_terminal_styling(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
-    let mut status = |text: &str| {
+    let mut status = |key: &str, text: &str| {
         let request = UiRequest {
             id: "ui-1".into(),
             timeout: None,
             method: UiMethod::SetStatus {
-                key: "usage".into(),
+                key: key.into(),
                 text: Some(text.into()),
             },
         };
         view.update_in(cx, |view, window, cx| {
             view.handle_batch([pi_rpc::Incoming::Ui(request)], window, cx);
-            view.extension.statuses.get("usage").cloned()
+            (view.extension.statuses.get(key).cloned(), view.mode)
         })
     };
     assert_eq!(
-        status("\x1b[2mclaude\x1b[22;39m 3%").as_deref(),
+        status("usage", "\x1b[2mclaude\x1b[22;39m 3%").0.as_deref(),
         Some("claude 3%")
     );
-    assert_eq!(status("\x1b[0m"), None);
+    assert_eq!(status("usage", "\x1b[0m").0, None);
+
+    // The permission mode is read from the text as sent, never the cleaned one.
+    use gentle_core::gentle_state::PermissionMode;
+    let (_, mode) = status("gentle:mode", "Permissions: NORMAL");
+    assert_eq!(mode, Some(PermissionMode::Normal));
+    for styled in [
+        "\x1b[31mPermissions: SUPER-YOLO\x1b[0m",
+        "Permissions: NOR\0MAL",
+        "\x1b[0m",
+    ] {
+        assert_eq!(status("gentle:mode", styled).1, None, "{styled:?}");
+        status("gentle:mode", "Permissions: NORMAL");
+    }
 }
 
 /// What the composer holds.
