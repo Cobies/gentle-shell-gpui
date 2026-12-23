@@ -54,6 +54,7 @@ use crate::shared::language;
 
 mod actions;
 mod apply;
+mod compact;
 mod draft;
 mod env;
 mod files;
@@ -266,6 +267,9 @@ pub struct ProfilesView {
     /// The read of that file in flight.
     _accounts_read: Task<()>,
     selected: Option<String>,
+    /// Compact one-line rows instead of the default two-line rows;
+    /// remembered in the app's settings.
+    compact: bool,
     stored: Routing,
     draft: Routing,
     /// The shown profile's orchestrator mode as saved, and as edited.
@@ -282,6 +286,7 @@ pub struct ProfilesView {
     busy: bool,
     name_mode: Option<NameMode>,
     name_input: Entity<InputState>,
+    profile_search: Entity<InputState>,
     custom_target: Option<String>,
     custom_input: Entity<InputState>,
     confirm: Option<Confirm>,
@@ -373,6 +378,9 @@ impl ProfilesView {
         cx: &mut Context<Self>,
     ) -> Self {
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("profile-name"));
+        let profile_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "profiles.list.search"))
+        });
         let custom_input = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model"));
         let model_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(language::text(cx, "profiles.search_models"))
@@ -383,6 +391,11 @@ impl ProfilesView {
                 if let InputEvent::Change = event {
                     this.model_cursor = 0;
                     this.model_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&profile_search, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
                     cx.notify();
                 }
             }),
@@ -450,6 +463,9 @@ impl ProfilesView {
             claude_accounts: None,
             _accounts_read: Task::ready(()),
             selected: None,
+            compact: crate::shared::themes::store_path()
+                .as_deref()
+                .is_some_and(compact::read_compact),
             stored: Routing::default(),
             draft: Routing::default(),
             stored_mode: OrchestratorMode::default(),
@@ -461,6 +477,7 @@ impl ProfilesView {
             busy: false,
             name_mode: None,
             name_input,
+            profile_search,
             custom_target: None,
             custom_input,
             confirm: None,

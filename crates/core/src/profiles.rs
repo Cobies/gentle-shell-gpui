@@ -47,3 +47,44 @@ pub fn pretty(value: &Value) -> String {
 pub fn without_key(map: Map<String, Value>, key: &str) -> Map<String, Value> {
     map.into_iter().filter(|(k, _)| k != key).collect()
 }
+
+/// The indexes of the profiles whose name contains `query` (case-insensitive),
+/// in their current order. An empty or blank query keeps every profile.
+pub fn matching_profiles(profiles: &[(String, Routing)], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return (0..profiles.len()).collect();
+    }
+    profiles
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, _))| name.to_lowercase().contains(&query))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile_names(names: &[&str]) -> Vec<(String, Routing)> {
+        names
+            .iter()
+            .map(|name| ((*name).to_string(), Routing::default()))
+            .collect()
+    }
+
+    #[test]
+    fn matching_profiles_filters_by_name_case_insensitively() {
+        let profiles = profile_names(&["Work", "openai", "Review", "DEEP-work"]);
+        // An empty query keeps all, in the current order.
+        assert_eq!(matching_profiles(&profiles, ""), vec![0, 1, 2, 3]);
+        assert_eq!(matching_profiles(&profiles, "  "), vec![0, 1, 2, 3]);
+        // Case-insensitive substring match, original order kept.
+        assert_eq!(matching_profiles(&profiles, "WORK"), vec![0, 3]);
+        assert_eq!(matching_profiles(&profiles, "e"), vec![1, 2, 3]);
+        // No match is empty; clearing restores every profile.
+        assert!(matching_profiles(&profiles, "missing").is_empty());
+        assert_eq!(matching_profiles(&profiles, ""), vec![0, 1, 2, 3]);
+    }
+}

@@ -24,6 +24,7 @@ use super::apply::{
     MakeDefaultOutcome, SettingsWrite, apply_orchestrator_settings, make_default,
     plan_make_default, restore_active_marker, sha256_hex, update_managed_ownership,
 };
+use super::compact::{read_compact, write_compact};
 use super::env::{
     ApplyAnswer, ConfigChange, ConfigFailure, ConfigOutcome, ConfigPort, ConfigTicket, Env, Landed,
     ProfileApply, Remote, SCREEN_STORES, discover_agents, uncovered_agents,
@@ -77,6 +78,30 @@ fn entry(model: Option<&str>, thinking: Option<&str>, tier: Option<&str>) -> Rou
         thinking: thinking.map(str::to_string),
         tier: tier.map(str::to_string),
     }
+}
+
+#[test]
+fn compact_profile_list_choice_is_saved_and_defaults_off() {
+    let scratch = Scratch::new("compact");
+    let path = scratch.0.join("settings.json");
+    assert!(
+        !read_compact(&path),
+        "missing settings default to two-line rows"
+    );
+    std::fs::write(&path, r#"{"theme":"Studio","profilesCompact":"no"}"#).unwrap();
+    assert!(
+        !read_compact(&path),
+        "an invalid value stays on the default"
+    );
+    write_compact(&path, true).unwrap();
+    assert!(read_compact(&path));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["theme"], "Studio");
+    write_compact(&path, false).unwrap();
+    assert!(!read_compact(&path));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["profilesCompact"], false);
+    assert_eq!(saved["theme"], "Studio");
 }
 
 #[test]

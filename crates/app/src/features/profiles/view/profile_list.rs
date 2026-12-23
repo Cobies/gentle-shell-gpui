@@ -3,14 +3,14 @@
 //! Duplicate, Rename and Delete buttons.
 
 use crate::shared::button::ActionButton;
-use gentle_core::profiles::PinRead;
+use gentle_core::profiles::{PinRead, matching_profiles};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::features::profiles::{Leave, NameMode, ProfilesView};
+use crate::features::profiles::{Leave, NameMode, ProfilesView, compact};
 use crate::shared::language;
 use crate::shared::ui;
 use crate::shared::ui::ScrollArea as _;
@@ -24,6 +24,10 @@ impl ProfilesView {
         };
         let has_selection = self.selected.is_some();
         let count = self.file.profiles.len();
+        let compact = self.compact;
+        let query = self.profile_search.read(cx).value();
+        let matching = matching_profiles(&self.file.profiles, &query);
+        let no_match = matching.is_empty() && !query.trim().is_empty();
         v_flex()
             .w(rems(210. / 16.))
             .flex_none()
@@ -46,23 +50,66 @@ impl ProfilesView {
                             .child(count.to_string()),
                     )
                     .child(
-                        ActionButton::new("profile-import")
-                            .xsmall()
-                            .ghost()
-                            .icon(Icon::new(IconName::Download))
-                            .tooltip(language::text(cx, "profiles.list.import"))
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.import_profile(cx))),
-                    )
-                    .child(
-                        ActionButton::new("profile-export")
-                            .xsmall()
-                            .ghost()
-                            .icon(Icon::new(IconName::Upload))
-                            .tooltip(language::text(cx, "profiles.list.export"))
-                            .disabled(self.busy || !has_selection)
-                            .on_click(cx.listener(|this, _, _, cx| this.export_profile(cx))),
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .child(
+                                ActionButton::new("profile-compact")
+                                    .xsmall()
+                                    .ghost()
+                                    .selected(compact)
+                                    .icon(Icon::new(if compact {
+                                        IconName::Rows3
+                                    } else {
+                                        IconName::Rows2
+                                    }))
+                                    .tooltip(language::text(
+                                        cx,
+                                        if compact {
+                                            "profiles.list.comfortable"
+                                        } else {
+                                            "profiles.list.compact"
+                                        },
+                                    ))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_compact(cx)),
+                                    ),
+                            )
+                            .child(
+                                ActionButton::new("profile-import")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Download))
+                                    .tooltip(language::text(cx, "profiles.list.import"))
+                                    .disabled(self.busy)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.import_profile(cx)),
+                                    ),
+                            )
+                            .child(
+                                ActionButton::new("profile-export")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Upload))
+                                    .tooltip(language::text(cx, "profiles.list.export"))
+                                    .disabled(self.busy || !has_selection)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.export_profile(cx)),
+                                    ),
+                            ),
                     ),
+            )
+            .child(
+                h_flex().px_2().pb_1p5().child(
+                    ui::field()
+                        .flex_1()
+                        .min_w_0()
+                        .h(rems(30. / 16.))
+                        // The field's own Cut/Copy/Paste menu is the only one.
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
+                        .child(Input::new(&self.profile_search).appearance(false).small()),
+                ),
             )
             .child(
                 div()
@@ -75,26 +122,97 @@ impl ProfilesView {
                     .child(
                         v_flex()
                             .gap_0p5()
-                            .children(self.file.profiles.iter().enumerate().map(
-                                |(ix, (name, config))| {
-                                    let selected = self.selected.as_deref() == Some(name.as_str());
-                                    let active = self.file.active.as_deref() == Some(name.as_str());
-                                    let in_session =
-                                        self.in_session.as_deref() == Some(name.as_str());
-                                    let pinned = pin_winner.as_deref() == Some(name.as_str());
-                                    let is_declared = declared.as_deref() == Some(name.as_str());
-                                    let roles = config.roles().count();
-                                    let account = self.claude_accounts.as_ref().and_then(|a| {
-                                        a.account_for(name).map(|account| {
-                                            (
-                                                language::text(cx, "profiles.list.claude_account")
-                                                    .replace("{}", account),
-                                                a.is_configured(account),
+                            .children(matching.into_iter().map(|ix| {
+                                let (name, config) = &self.file.profiles[ix];
+                                let selected = self.selected.as_deref() == Some(name.as_str());
+                                let active = self.file.active.as_deref() == Some(name.as_str());
+                                let in_session = self.in_session.as_deref() == Some(name.as_str());
+                                let pinned = pin_winner.as_deref() == Some(name.as_str());
+                                let is_declared = declared.as_deref() == Some(name.as_str());
+                                let roles = config.roles().count();
+                                let account = self.claude_accounts.as_ref().and_then(|a| {
+                                    a.account_for(name).map(|account| {
+                                        (
+                                            language::text(cx, "profiles.list.claude_account")
+                                                .replace("{}", account),
+                                            a.is_configured(account),
+                                        )
+                                    })
+                                });
+                                let target = name.clone();
+                                let row = if compact {
+                                    h_flex()
+                                        .id(("profile", ix))
+                                        .role(Role::Tab)
+                                        .aria_label(SharedString::from(name.clone()))
+                                        .aria_selected(selected)
+                                        .px_2()
+                                        .py_1()
+                                        .gap_1p5()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .when(selected, |d| d.bg(ui::raised()))
+                                        .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if this.selected.as_deref() != Some(target.as_str()) {
+                                                this.leave(
+                                                    Leave::Switch(target.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .text_color(if selected {
+                                                    ui::fg()
+                                                } else {
+                                                    ui::muted()
+                                                })
+                                                .child(name.clone()),
+                                        )
+                                        .when(in_session, |d| {
+                                            d.child(
+                                                Icon::new(IconName::CircleCheck)
+                                                    .xsmall()
+                                                    .text_color(ui::success()),
                                             )
                                         })
-                                    });
-                                    let target = name.clone();
-                                    let row = v_flex()
+                                        .when(active, |d| {
+                                            d.child(
+                                                Icon::new(IconName::Star)
+                                                    .xsmall()
+                                                    .text_color(ui::accent()),
+                                            )
+                                        })
+                                        .when(pinned, |d| {
+                                            d.child(
+                                                Icon::new(IconName::GitBranch)
+                                                    .xsmall()
+                                                    .text_color(ui::warning()),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_xs()
+                                                .text_color(ui::faint())
+                                                .child(format!(
+                                                    "{roles} {}",
+                                                    if roles == 1 {
+                                                        language::text(cx, "profiles.list.role")
+                                                    } else {
+                                                        language::text(cx, "profiles.list.roles")
+                                                    }
+                                                )),
+                                        )
+                                        .test_support()
+                                } else {
+                                    v_flex()
                                         .id(("profile", ix))
                                         .role(Role::Tab)
                                         .aria_label(SharedString::from(name.clone()))
@@ -229,10 +347,20 @@ impl ProfilesView {
                                                     }),
                                             )
                                         })
-                                        .test_support();
-                                    ui::appear(("profile-in", ix), div().child(row))
-                                },
-                            )),
+                                        .test_support()
+                                };
+                                ui::appear(("profile-in", ix), div().child(row))
+                            }))
+                            .when(no_match, |d| {
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .py_3()
+                                        .text_xs()
+                                        .text_color(ui::muted())
+                                        .child(language::text(cx, "profiles.list.no_match")),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -342,5 +470,15 @@ impl ProfilesView {
                             ),
                     ),
             )
+    }
+
+    fn toggle_compact(&mut self, cx: &mut Context<Self>) {
+        self.compact = !self.compact;
+        if let Some(path) = crate::shared::themes::store_path()
+            && let Err(err) = compact::write_compact(&path, self.compact)
+        {
+            eprintln!("gentle-shell-gpui: could not save the Profiles view: {err}");
+        }
+        cx.notify();
     }
 }
