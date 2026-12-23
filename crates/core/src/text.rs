@@ -20,7 +20,7 @@ pub fn first_line(text: &str, max_chars: usize) -> String {
 pub fn plain(text: &str) -> String {
     static ESCAPES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]",
+            r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)|\x1b[ -/]*[0-~]",
         )
         .expect("valid ANSI escape pattern")
     });
@@ -66,6 +66,8 @@ mod tests {
         );
         // A 24-bit color, its parts split by colons.
         assert_eq!(plain("\x1b[38:2::1:2:3m3%\x1b[m"), "3%");
+        // What `tput sgr0` prints, its character set included.
+        assert_eq!(plain("\x1b[1mok\x1b(B\x1b[m"), "ok");
         // A hyperlink (OSC 8) and a stray carriage return leave no trace.
         assert_eq!(plain("\x1b]8;;https://x\x07name\x1b]8;;\x07\r"), "name");
         // So does a device control string, payload included.
