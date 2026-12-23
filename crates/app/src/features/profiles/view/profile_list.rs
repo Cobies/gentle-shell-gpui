@@ -10,6 +10,7 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::features::profiles::row::{AccountTone, row_marks};
 use crate::features::profiles::{Leave, NameMode, ProfilesView, compact};
 use crate::shared::language;
 use crate::shared::ui;
@@ -130,15 +131,14 @@ impl ProfilesView {
                                 let pinned = pin_winner.as_deref() == Some(name.as_str());
                                 let is_declared = declared.as_deref() == Some(name.as_str());
                                 let roles = config.roles().count();
-                                let account = self.claude_accounts.as_ref().and_then(|a| {
-                                    a.account_for(name).map(|account| {
-                                        (
-                                            language::text(cx, "profiles.list.claude_account")
-                                                .replace("{}", account),
-                                            a.is_configured(account),
-                                        )
-                                    })
-                                });
+                                let marks = row_marks(
+                                    is_declared,
+                                    pinned,
+                                    in_session,
+                                    active,
+                                    self.claude_accounts.as_ref(),
+                                    name,
+                                );
                                 let target = name.clone();
                                 let row = if compact {
                                     h_flex()
@@ -175,25 +175,72 @@ impl ProfilesView {
                                                 })
                                                 .child(name.clone()),
                                         )
-                                        .when(in_session, |d| {
+                                        .when(marks.in_session, |d| {
                                             d.child(
                                                 Icon::new(IconName::CircleCheck)
                                                     .xsmall()
                                                     .text_color(ui::success()),
                                             )
                                         })
-                                        .when(active, |d| {
+                                        .when(marks.active, |d| {
                                             d.child(
                                                 Icon::new(IconName::Star)
                                                     .xsmall()
                                                     .text_color(ui::accent()),
                                             )
                                         })
-                                        .when(pinned, |d| {
+                                        .when(marks.pinned, |d| {
                                             d.child(
                                                 Icon::new(IconName::GitBranch)
                                                     .xsmall()
                                                     .text_color(ui::warning()),
+                                            )
+                                        })
+                                        .when(marks.declared, |d| {
+                                            let label =
+                                                language::text(cx, "profiles.chip.declared");
+                                            let tip = label.clone();
+                                            d.child(
+                                                div()
+                                                    .id(("profile-declared", ix))
+                                                    .flex_none()
+                                                    .aria_label(label)
+                                                    .tooltip(move |window, cx| {
+                                                        ui::tooltip(tip.clone()).build(window, cx)
+                                                    })
+                                                    .child(
+                                                        Icon::new(IconName::Bookmark)
+                                                            .xsmall()
+                                                            .text_color(ui::info()),
+                                                    ),
+                                            )
+                                        })
+                                        .when_some(marks.account, |d, account| {
+                                            let description = account.description(
+                                                &language::text(cx, "profiles.list.claude_account"),
+                                                &language::text(
+                                                    cx,
+                                                    "profiles.chip.account_missing",
+                                                ),
+                                            );
+                                            let color = match account.tone {
+                                                AccountTone::Muted => ui::muted(),
+                                                AccountTone::Warning => ui::warning(),
+                                            };
+                                            let tip = description.clone();
+                                            d.child(
+                                                div()
+                                                    .id(("profile-account", ix))
+                                                    .flex_none()
+                                                    .aria_label(description)
+                                                    .tooltip(move |window, cx| {
+                                                        ui::tooltip(tip.clone()).build(window, cx)
+                                                    })
+                                                    .child(
+                                                        Icon::new(IconName::User)
+                                                            .xsmall()
+                                                            .text_color(color),
+                                                    ),
                                             )
                                         })
                                         .child(
@@ -249,14 +296,14 @@ impl ProfilesView {
                                                         })
                                                         .child(name.clone()),
                                                 )
-                                                .when(active, |d| {
+                                                .when(marks.active, |d| {
                                                     d.child(
                                                         Icon::new(IconName::Star)
                                                             .xsmall()
                                                             .text_color(ui::accent()),
                                                     )
                                                 })
-                                                .when(pinned, |d| {
+                                                .when(marks.pinned, |d| {
                                                     d.child(
                                                         Icon::new(IconName::GitBranch)
                                                             .xsmall()
@@ -286,7 +333,7 @@ impl ProfilesView {
                                                         ),
                                                     ),
                                                 )
-                                                .when(in_session, |d| {
+                                                .when(marks.in_session, |d| {
                                                     d.child(ui::chip(
                                                         language::text(
                                                             cx,
@@ -295,13 +342,13 @@ impl ProfilesView {
                                                         ui::success(),
                                                     ))
                                                 })
-                                                .when(active, |d| {
+                                                .when(marks.active, |d| {
                                                     d.child(ui::chip(
                                                         language::text(cx, "profiles.chip.default"),
                                                         ui::accent(),
                                                     ))
                                                 })
-                                                .when(pinned, |d| {
+                                                .when(marks.pinned, |d| {
                                                     d.child(ui::chip(
                                                         language::text(
                                                             cx,
@@ -310,7 +357,7 @@ impl ProfilesView {
                                                         ui::warning(),
                                                     ))
                                                 })
-                                                .when(is_declared && !pinned, |d| {
+                                                .when(marks.declared, |d| {
                                                     d.child(ui::chip(
                                                         language::text(
                                                             cx,
@@ -320,7 +367,11 @@ impl ProfilesView {
                                                     ))
                                                 }),
                                         )
-                                        .when_some(account, |d, (label, configured)| {
+                                        .when_some(marks.account, |d, account| {
+                                            let label =
+                                                language::text(cx, "profiles.list.claude_account")
+                                                    .replace("{}", &account.name);
+                                            let missing = account.tone == AccountTone::Warning;
                                             d.child(
                                                 h_flex()
                                                     .min_w_0()
@@ -333,7 +384,7 @@ impl ProfilesView {
                                                             .text_color(ui::muted())
                                                             .child(label),
                                                     )
-                                                    .when(!configured, |d| {
+                                                    .when(missing, |d| {
                                                         d.child(
                                                             ui::chip(
                                                                 language::text(

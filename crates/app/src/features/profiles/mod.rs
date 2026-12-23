@@ -59,6 +59,7 @@ mod draft;
 mod env;
 mod files;
 mod pins;
+mod row;
 #[cfg(test)]
 mod tests;
 mod view;
