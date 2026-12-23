@@ -550,15 +550,24 @@ impl ProfilesView {
         save: impl FnOnce(bool) -> std::io::Result<()>,
         cx: &mut Context<Self>,
     ) {
+        let failure = language::text(cx, "profiles.error.compact_save");
         match compact::save_toggle(self.compact, save) {
-            Ok(compact) => self.compact = compact,
+            Ok(compact) => {
+                self.compact = compact;
+                // A save that works clears an earlier compact-save failure,
+                // and only that: any other message stays.
+                let stale = self.status.as_ref().is_some_and(|(text, tone)| {
+                    *tone == crate::features::profiles::Tone::Bad
+                        && text.starts_with(&format!("{failure}: "))
+                });
+                if stale {
+                    self.status = None;
+                }
+            }
             Err((compact, err)) => {
                 self.compact = compact;
                 self.say(
-                    format!(
-                        "{}: {err}",
-                        language::text(cx, "profiles.error.compact_save")
-                    ),
+                    format!("{failure}: {err}"),
                     crate::features::profiles::Tone::Bad,
                 );
             }

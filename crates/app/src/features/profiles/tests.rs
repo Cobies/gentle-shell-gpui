@@ -254,6 +254,33 @@ fn a_failed_compact_save_keeps_the_list_and_reports_it_in_the_status_line(cx: &m
     });
 }
 
+/// A compact save that works after one that failed clears that failure from
+/// the status line, and only that one: an unrelated message stays.
+#[gpui::test]
+fn a_successful_compact_retry_clears_only_its_own_failure(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (view, cx) = cx.add_window_view(test_view);
+    view.update(cx, |view, cx| {
+        view.toggle_compact_with(|_| Err(std::io::Error::other("disk full")), cx);
+        view.toggle_compact_with(|_| Ok(()), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(view.compact, "the retry switched the density");
+        assert_eq!(view.status(), None, "the stale save failure is gone");
+    });
+    view.update(cx, |view, cx| {
+        view.say("Saved.", super::Tone::Good);
+        view.toggle_compact_with(|_| Ok(()), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(!view.compact);
+        assert_eq!(view.status(), Some("Saved."), "another message stays");
+    });
+}
+
 /// A save that works switches to the new density.
 #[gpui::test]
 fn a_saved_compact_toggle_switches_the_density(cx: &mut TestAppContext) {
