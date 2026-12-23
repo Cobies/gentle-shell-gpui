@@ -3188,6 +3188,7 @@
   "profiles.delete.pinned_suffix": "). Saca el pin primero (Usar en este repo para el pin del clon, Publicar al repo para la declaración) y después elimínalo.",
   "profiles.empty.none": "No queda ningún perfil. Crea uno con Nuevo.",
   "profiles.error.busy_create": "No pude crear el store de perfiles: Gentle Shell está aplicando un perfil ahora mismo. Abre Perfiles de nuevo cuando termine.",
+  "profiles.error.compact_save": "No se pudo guardar la vista de la lista",
   "profiles.error.busy_save_prefix": "No se guardó: Gentle Shell está aplicando un perfil ahora mismo, así que el store ",
   "profiles.error.busy_save_suffix": " no se escribió. Tus cambios sin guardar quedan; guarda de nuevo cuando termine la aplicación.",
   "profiles.error.cannot_open_prefix": "No pude abrir los perfiles de agentes:",

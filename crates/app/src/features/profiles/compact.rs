@@ -19,3 +19,14 @@ pub(super) fn read_compact(path: &Path) -> bool {
 pub(super) fn write_compact(path: &Path, compact: bool) -> std::io::Result<()> {
     themes::write_key(path, COMPACT_KEY, compact.into())
 }
+
+/// Toggles the density from `current`, saving the new one with `save`: the
+/// new density when it was saved, else `current` (the one still on disk)
+/// with the error, so the view never shows a choice that wasn't kept.
+pub(super) fn save_toggle(
+    current: bool,
+    save: impl FnOnce(bool) -> std::io::Result<()>,
+) -> Result<bool, (bool, std::io::Error)> {
+    let wanted = !current;
+    save(wanted).map(|()| wanted).map_err(|err| (current, err))
+}

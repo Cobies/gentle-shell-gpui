@@ -523,12 +523,23 @@ impl ProfilesView {
             )
     }
 
+    /// Switches the list density and saves it; when the save fails the list
+    /// stays as it is on disk and the error shows in the status line.
     fn toggle_compact(&mut self, cx: &mut Context<Self>) {
-        self.compact = !self.compact;
-        if let Some(path) = crate::shared::themes::store_path()
-            && let Err(err) = compact::write_compact(&path, self.compact)
-        {
-            eprintln!("gentle-shell-gpui: could not save the Profiles view: {err}");
+        let saved = match crate::shared::themes::store_path() {
+            Some(path) => compact::save_toggle(self.compact, |c| compact::write_compact(&path, c)),
+            // No app data dir: nothing to save to, keep the choice for this run.
+            None => Ok(!self.compact),
+        };
+        match saved {
+            Ok(compact) => self.compact = compact,
+            Err((compact, err)) => {
+                self.compact = compact;
+                self.error = Some(format!(
+                    "{}: {err}",
+                    language::text(cx, "profiles.error.compact_save")
+                ));
+            }
         }
         cx.notify();
     }

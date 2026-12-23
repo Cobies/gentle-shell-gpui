@@ -24,7 +24,7 @@ use super::apply::{
     MakeDefaultOutcome, SettingsWrite, apply_orchestrator_settings, make_default,
     plan_make_default, restore_active_marker, sha256_hex, update_managed_ownership,
 };
-use super::compact::{read_compact, write_compact};
+use super::compact::{read_compact, save_toggle, write_compact};
 use super::env::{
     ApplyAnswer, ConfigChange, ConfigFailure, ConfigOutcome, ConfigPort, ConfigTicket, Env, Landed,
     ProfileApply, Remote, SCREEN_STORES, discover_agents, uncovered_agents,
@@ -147,6 +147,26 @@ fn a_winning_pin_does_not_gain_a_declared_mark() {
         !marks.declared,
         "comfortable rows keep marked only the winner"
     );
+}
+
+/// Toggling the compact list keeps the view in step with what was saved: a
+/// save that fails leaves the previous density (and reports the error), a
+/// save that works switches to the new one.
+#[test]
+fn a_failed_compact_save_keeps_the_previous_view() {
+    let failed = save_toggle(false, |_| Err(std::io::Error::other("disk full")));
+    let (kept, err) = failed.expect_err("a failed save is reported");
+    assert!(!kept, "the view stays as it was on disk");
+    assert_eq!(err.to_string(), "disk full");
+
+    let mut wrote = None;
+    let saved = save_toggle(false, |compact| {
+        wrote = Some(compact);
+        Ok(())
+    });
+    assert_eq!(saved.ok(), Some(true));
+    assert_eq!(wrote, Some(true), "the new density is what gets saved");
+    assert_eq!(save_toggle(true, |_| Ok(())).ok(), Some(false));
 }
 
 #[test]

@@ -3188,6 +3188,7 @@
   "profiles.delete.pinned_suffix": "). Remove the pin first (Use in this repo for the clone pin, Publish to repo for the declaration), then delete it.",
   "profiles.empty.none": "No profiles left. Create one with New.",
   "profiles.error.busy_create": "Could not create the profiles store: Gentle Shell is applying a profile right now. Open Profiles again once it finishes.",
+  "profiles.error.compact_save": "Couldn't save the list view",
   "profiles.error.busy_save_prefix": "Not saved: Gentle Shell is applying a profile right now, so the ",
   "profiles.error.busy_save_suffix": " store was not written. Your unsaved edits stay; save again once the apply finishes.",
   "profiles.error.cannot_open_prefix": "Cannot open agent profiles:",
