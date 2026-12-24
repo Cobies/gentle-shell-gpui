@@ -319,7 +319,6 @@ impl Workspace {
     /// selected none shows as current: there is one selection, and the
     /// shortcuts act on it.
     pub(super) fn sidebar_spaces(&self, cx: &App) -> Vec<SpaceEntry> {
-        let failed = self.failed_here(cx);
         self.spaces
             .iter()
             .enumerate()
@@ -328,7 +327,7 @@ impl Workspace {
                 name: space.name.clone().into(),
                 mark: Mark::of(space),
                 current: index == self.current && self.selected_machine.is_none(),
-                activity: self.space_activity(space, &failed, cx),
+                activity: self.space_activity(space, cx),
                 tabs: space
                     .tabs
                     .iter()
@@ -535,21 +534,10 @@ impl Workspace {
         session.remote_session().map(|at| at.machine.clone())
     }
 
-    /// Whether open pane `id` shows a run finished unseen. A failure on its
-    /// session's machine is its row's to tell.
+    /// Whether open pane `id` shows a run finished unseen.
     fn finished_unseen(&self, id: Option<PaneId>, cx: &App) -> bool {
-        id.and_then(|id| self.pane_status(id, &[], cx))
+        id.and_then(|id| self.pane_status(id, cx))
             == Some(gentle_core::tab_attention::TabStatus::DoneUnseen)
-    }
-
-    /// Whether pane `id`'s agent is one of `failed` (this machine's server
-    /// sessions listed as stopped, failing: [`Self::failed_here`]).
-    pub(super) fn pane_failed(&self, id: PaneId, failed: &[String], cx: &App) -> bool {
-        self.panes
-            .get(&id)
-            .and_then(|p| p.session.as_ref())
-            .and_then(|session| session.read(cx).served())
-            .is_some_and(|served| failed.iter().any(|id| id == served))
     }
 
     /// The tabs of workspace `index`: built ones with their panes' titles and
@@ -561,7 +549,6 @@ impl Workspace {
             return Vec::new();
         };
         let current = index == self.current && self.selected_machine.is_none();
-        let failed = self.failed_here(cx);
         let mut entries: Vec<Option<TabEntry>> = space
             .tabs
             .iter()
@@ -612,9 +599,7 @@ impl Workspace {
                             done_unseen: leaves
                                 .iter()
                                 .any(|pane| self.panes.get(pane).is_some_and(|p| p.done_unseen)),
-                            failed: leaves
-                                .iter()
-                                .any(|pane| self.pane_failed(*pane, &failed, cx)),
+                            failed: leaves.iter().any(|pane| self.pane_failed(*pane, cx)),
                             asleep: self.tab_asleep(tab, cx),
                             panes: leaves.len(),
                             todo: self.tab_todo(tab),

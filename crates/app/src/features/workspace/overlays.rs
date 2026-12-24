@@ -96,7 +96,6 @@ impl Workspace {
     /// Every workspace as the switcher lists it, in the order the sidebar
     /// draws them, with what its agents do.
     pub(super) fn workspace_rows(&self, cx: &App) -> Vec<WorkspaceRow> {
-        let failed = self.failed_here(cx);
         self.workspace_sidebar_order()
             .into_iter()
             .map(|index| (index, &self.spaces[index]))
@@ -105,7 +104,7 @@ impl Workspace {
                 name: space.name.clone(),
                 tabs: space.tabs.len(),
                 current: index == self.current,
-                activity: self.space_activity(space, &failed, cx),
+                activity: self.space_activity(space, cx),
             })
             .collect()
     }

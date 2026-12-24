@@ -38,6 +38,12 @@ impl SessionView {
             .is_some_and(|(machine, session)| crate::features::remote::asleep(machine, session, cx))
     }
 
+    /// Whether its server last listed the session as stopped, failing.
+    pub(crate) fn listed_failed(&self, cx: &App) -> bool {
+        self.served_session()
+            .is_some_and(|(machine, session)| crate::features::remote::failed(machine, session, cx))
+    }
+
     /// Take what the server last listed of the session: asleep, or awake.
     /// Only changes reach the view; a listed wake settles the ask this tab
     /// had on its way.

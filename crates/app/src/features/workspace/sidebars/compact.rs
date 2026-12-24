@@ -201,7 +201,6 @@ impl Workspace {
                 continue;
             }
             let mut number = 0;
-            let failed_here = self.failed_here(cx);
             for tab in tabs {
                 if tab.panes > 1 {
                     let model = &self.spaces[index].tabs[tab.index];
@@ -217,7 +216,7 @@ impl Workspace {
                                     pane.item.kind,
                                     pane.running,
                                     pane.needs_you,
-                                    self.pane_failed(id, &failed_here, cx),
+                                    self.pane_failed(id, cx),
                                     pane.done_unseen,
                                 ))
                             })

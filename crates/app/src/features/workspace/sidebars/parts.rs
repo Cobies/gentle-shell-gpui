@@ -289,7 +289,6 @@ impl Workspace {
         let tab = &self.spaces[entry.space].tabs[entry.index];
         let space = entry.space;
         let tab_id = entry.id;
-        let failed_here = self.failed_here(cx);
         let items: Vec<_> = match &tab.state {
             TabState::Built { tree, .. } => tree
                 .leaves()
@@ -302,7 +301,7 @@ impl Workspace {
                         pane.item.kind,
                         pane.running,
                         pane.needs_you,
-                        self.pane_failed(id, &failed_here, cx),
+                        self.pane_failed(id, cx),
                         pane.done_unseen,
                     ))
                 })

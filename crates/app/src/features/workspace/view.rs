@@ -35,6 +35,14 @@ impl Workspace {
             .is_some_and(|session| session.read(cx).listed_asleep(cx))
     }
 
+    /// A pane's session is listed stopped, failing, on its own machine.
+    pub(super) fn pane_failed(&self, id: PaneId, cx: &App) -> bool {
+        self.panes
+            .get(&id)
+            .and_then(|pane| pane.session.as_ref())
+            .is_some_and(|session| session.read(cx).listed_failed(cx))
+    }
+
     /// The sleep mark shared by horizontal tabs and the workspace navigator.
     pub(super) fn tab_asleep(&self, tab: &Tab, cx: &App) -> bool {
         match &tab.state {
@@ -55,21 +63,20 @@ impl Workspace {
         }
     }
 
-    /// Pane `id`'s own state; no success while its agent is one of `failed`
-    /// ([`Self::failed_here`]).
-    pub(super) fn pane_status(&self, id: PaneId, failed: &[String], cx: &App) -> Option<TabStatus> {
+    /// Pane `id`'s own state; no success once its agent stopped, failing.
+    pub(super) fn pane_status(&self, id: PaneId, cx: &App) -> Option<TabStatus> {
         let pane = self.panes.get(&id)?;
-        let failed = self.pane_failed(id, failed, cx);
+        let failed = self.pane_failed(id, cx);
         tile_status(pane.needs_you, pane.running, failed, pane.done_unseen)
     }
 
     /// The status the horizontal strip draws for `tab`: the strongest of its
     /// panes'.
-    pub(super) fn strip_status(&self, tab: &Tab, failed: &[String], cx: &App) -> Option<TabStatus> {
+    pub(super) fn strip_status(&self, tab: &Tab, cx: &App) -> Option<TabStatus> {
         let panes: Vec<_> = tab
             .leaves()
             .into_iter()
-            .filter_map(|id| self.pane_status(id, failed, cx))
+            .filter_map(|id| self.pane_status(id, cx))
             .collect();
         let any = |status| panes.contains(&status);
         tab_status(
@@ -81,10 +88,10 @@ impl Workspace {
 
     /// What the agents of `space` do. A tab not built yet has no
     /// panes, so it counts as idle.
-    pub(super) fn space_activity(&self, space: &Space, failed: &[String], cx: &App) -> Activity {
+    pub(super) fn space_activity(&self, space: &Space, cx: &App) -> Activity {
         let mut activity = Activity::default();
         for id in space.tabs.iter().flat_map(|tab| tab.leaves()) {
-            match self.pane_status(id, failed, cx) {
+            match self.pane_status(id, cx) {
                 Some(TabStatus::NeedsYou) => activity.needs_you += 1,
                 Some(TabStatus::Running) => activity.working += 1,
                 Some(TabStatus::DoneUnseen) => activity.done += 1,
@@ -107,11 +114,10 @@ impl Workspace {
 
     /// What the agents of the other workspaces do, for the workspace chip.
     fn elsewhere_activity(&self, cx: &App) -> Activity {
-        let failed = self.failed_here(cx);
         let mut total = Activity::default();
         for (index, space) in self.spaces.iter().enumerate() {
             if index != self.current {
-                let activity = self.space_activity(space, &failed, cx);
+                let activity = self.space_activity(space, cx);
                 total.working += activity.working;
                 total.needs_you += activity.needs_you;
                 total.done += activity.done;
@@ -259,7 +265,6 @@ impl Workspace {
         // Drawn in the chosen order; `i` stays the tab's own position, which
         // clicks, drops and closing act on.
         let order = self.tab_display_order(self.current, cx);
-        let failed = self.failed_here(cx);
         let close_label: SharedString = language::text(cx, "workspace.tabs.close").into();
         let strip = h_flex()
             .id("horizontal-tab-scroll")
@@ -275,7 +280,7 @@ impl Workspace {
                     .filter_map(|i| tabs.get(i).map(|tab| (i, tab)))
                     .map(|(i, tab)| {
                         let active = i == shown;
-                        let status = self.strip_status(tab, &failed, cx);
+                        let status = self.strip_status(tab, cx);
                         let asleep = self.tab_asleep(tab, cx);
                         let focused = tab.focused();
                         let saved = tab.state.saved_focused();
@@ -1654,7 +1659,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         workspace.read_with(&cx, |ws, cx| {
             assert!(ws.panes[&agent].done_unseen, "the run ended unseen");
-            assert_eq!(ws.space_activity(&ws.spaces[0], &[], cx).done, 1);
+            assert_eq!(ws.space_activity(&ws.spaces[0], cx).done, 1);
             let tabs = ws.sidebar_tabs(0, cx);
             let entry = tabs.iter().find(|t| t.pane == Some(agent)).unwrap();
             assert!(entry.done_unseen, "the tab carries the mark");
@@ -1671,7 +1676,7 @@ pub(super) mod tests {
         });
         workspace.read_with(&cx, |ws, cx| {
             assert!(!ws.panes[&agent].done_unseen, "seen: the mark goes");
-            assert_eq!(ws.space_activity(&ws.spaces[0], &[], cx).done, 0);
+            assert_eq!(ws.space_activity(&ws.spaces[0], cx).done, 0);
         });
     }
 
@@ -1711,7 +1716,7 @@ pub(super) mod tests {
         });
         workspace.read_with(&cx, |ws, cx| {
             assert!(!ws.panes[&agent].done_unseen, "the pane was seen");
-            assert_eq!(ws.space_activity(&ws.spaces[0], &[], cx).done, 0);
+            assert_eq!(ws.space_activity(&ws.spaces[0], cx).done, 0);
         });
     }
 
@@ -2025,7 +2030,7 @@ pub(super) mod tests {
                     },
                 });
             }
-            let activity = ws.space_activity(&ws.spaces[0], &[], cx);
+            let activity = ws.space_activity(&ws.spaces[0], cx);
             assert_eq!(activity.needs_you, 1);
             assert_eq!(activity.working, 1);
             assert_eq!(activity.done, 1);
