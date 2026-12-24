@@ -4126,6 +4126,102 @@ test('the images of an earlier page take their room before they load', () => {
   assert.deepEqual(c.items.map((i) => Boolean(i.held)), [true, false]);
 });
 
+// What the agent thinks, and what it says between its tools (providers send
+// that as a thought too): left out, a long turn read as a stuck one.
+const thinking = (text) => ({ role: 'assistant', content: [{ type: 'thinking', thinking: text }] });
+const thoughtRows = (root) => ofClass(ofClass(root, 'tx')[0], 'thought');
+const thoughtsOf = (root) => thoughtRows(root).map((row) => [textOf(ofClass(row, 'thought-text')[0]), row.getAttribute('aria-expanded')]);
+const thinks = (stream, type, extra) => stream.fire('record', { type: 'message_update', assistantMessageEvent: { type, contentIndex: 0, ...extra } });
+
+test('a thought shows as it is written, apart from the answer; written, it folds, and one opened stays open while the answer goes on', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Long', cwd: '/work/x' });
+  stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
+  stream.fire('record', { type: 'message_start', message: { role: 'assistant', content: [] } });
+  thinks(stream, 'thinking_start');
+  await settle();
+  assert.equal(thoughtRows(root).length, 0, 'nothing written yet: nothing shows');
+  assert.equal(classed(root, 'say').length, 0);
+  thinks(stream, 'thinking_delta', { delta: 'I am reading ' });
+  await settle();
+  assert.deepEqual(thoughtsOf(root), [['I am reading', 'true']], 'whole while it is written');
+  thinks(stream, 'thinking_delta', { delta: 'the build log.' });
+  await settle();
+  assert.deepEqual(thoughtsOf(root), [['I am reading the build log.', 'true']]);
+  assert.equal(textOf(ofClass(thoughtRows(root)[0], 'eyebrow')[0]), 'Thinking…');
+  thinks(stream, 'thinking_end', { content: 'I am reading the build log.' });
+  thinks(stream, 'text_start', { contentIndex: 1 });
+  thinks(stream, 'text_delta', { contentIndex: 1, delta: 'It is' });
+  await settle();
+  assert.deepEqual(thoughtsOf(root), [['I am reading the build log.', 'false']], 'folded once written');
+  assert.equal(textOf(ofClass(thoughtRows(root)[0], 'eyebrow')[0]), 'Thought');
+  await thoughtRows(root)[0].click();
+  assert.equal(thoughtsOf(root)[0][1], 'true');
+  thinks(stream, 'text_delta', { contentIndex: 1, delta: ' fixed.' });
+  await settle();
+  assert.equal(thoughtsOf(root)[0][1], 'true', 'open while more text arrives');
+  stream.fire('record', { type: 'message_end', message: { role: 'assistant', content: [...thinking('I am reading the build log.').content, { type: 'text', text: 'It is fixed.' }] } });
+  await settle();
+  assert.deepEqual(thoughtsOf(root), [['I am reading the build log.', 'true']]);
+  const [said] = classed(root, 'say');
+  assert.equal(textOf(ofClass(said, 'md')[0]), 'It is fixed.', 'the answer holds no thought');
+  assert.ok(textOf(said).indexOf('reading') < textOf(said).indexOf('It is fixed.'), 'in the order written');
+  await thoughtRows(root)[0].click();
+  assert.equal(thoughtsOf(root)[0][1], 'false');
+  assert.match(rule('.thought'), /min-height: 44px/);
+  assert.match(rule('.thought[aria-expanded=false] .thought-text'), /-webkit-line-clamp: 5/);
+});
+
+test('opening a thought reveals its beginning, and the transcript stays there', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'idle', title: 'Long', cwd: '/work/x' });
+  stream.fire('snapshot', { messages: [thinking('long')], state: {}, questions: [] });
+  await settle();
+  const tx = ofClass(root, 'tx')[0];
+  tx.bounds = { top: 100, bottom: 600 };
+  tx.scrollTop = 500;
+  const [row] = thoughtRows(root);
+  row.bounds = { top: 380, bottom: 1300 };
+  await row.click();
+  assert.equal(tx.scrollTop, 780);
+  await row.click();
+  assert.equal(tx.scrollTop, 780, 'folding does not force a scroll');
+});
+
+test('a thought is cut at 16 KB, from a snapshot or as it is written, and an empty one shows nothing', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Long', cwd: '/work/x' });
+  const answered = { role: 'assistant', content: [...thinking(' ').content, { type: 'text', text: 'Done.' }] };
+  stream.fire('snapshot', { messages: [thinking('a'.repeat(20000)), answered, thinking('')], state: { isStreaming: true }, questions: [] });
+  stream.fire('record', { type: 'message_start', message: { role: 'assistant', content: [] } });
+  for (let i = 0; i < 5; i++) thinks(stream, 'thinking_delta', { delta: 'b'.repeat(5000) });
+  await settle();
+  assert.deepEqual(thoughtsOf(root), [[`${'a'.repeat(16 * 1024)}…`, 'false'], [`${'b'.repeat(16 * 1024)}…`, 'true']]);
+  assert.deepEqual(classed(root, 'say').map((el) => ofClass(el, 'thought').length), [1, 0, 1]);
+});
+
+test('a thought opened stays open under an earlier page and in a snapshot that starts at the same place, and opens no other', async (t) => {
+  const { root, stream, tx, rest } = await compacted(t, { pages: [pageOf([thinking('older'), thinking('old')], null)] });
+  const latest = { messages: [thinking('first'), { role: 'user', content: 'go on' }, thinking('second')], state: {}, questions: [], historyBefore: 'e5' };
+  stream.fire('snapshot', latest);
+  await settle();
+  await thoughtRows(root)[0].click();
+  await rest();
+  assert.match(tx.textContent, /older.*old.*first.*second/s);
+  assert.deepEqual(thoughtsOf(root), [['older', 'false'], ['old', 'false'], ['first', 'true'], ['second', 'false']]);
+  // Written after a notice, which no snapshot holds.
+  stream.fire('record', { type: 'extension_ui_request', method: 'notify', message: 'Saved' });
+  stream.fire('record', { type: 'message_start', message: { role: 'assistant', content: [] } });
+  stream.fire('record', { type: 'message_end', message: thinking('third') });
+  await settle();
+  await thoughtRows(root)[4].click();
+  assert.deepEqual(thoughtsOf(root).slice(2), [['first', 'true'], ['second', 'false'], ['third', 'true']]);
+  const more = [...latest.messages, thinking('third'), thinking('fourth')];
+  stream.fire('snapshot', { ...latest, messages: more });
+  await settle();
+  assert.deepEqual(thoughtsOf(root), [['first', 'true'], ['second', 'false'], ['third', 'true'], ['fourth', 'false']]);
+  stream.fire('snapshot', { ...latest, messages: more.slice(2), historyBefore: 'e9' });
+  await settle();
+  assert.deepEqual(thoughtsOf(root), [['second', 'false'], ['third', 'false'], ['fourth', 'false']], 'one that starts elsewhere forgets them');
+});
+
 test('releasing the mouse outside the transcript ends the drag before a resize', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 10_000 });
   const env = page(t, [studio([{ id: 'mouse', state: 'working', title: 'Busy', cwd: '/work/x' }])]);

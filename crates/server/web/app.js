@@ -1700,7 +1700,15 @@ function imagesOf(content) {
 
 function blocksOf(content) {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
-  return (Array.isArray(content) ? content : []).map((b) => ({ type: b?.type, text: b?.text || '' }));
+  return (Array.isArray(content) ? content : []).map((b) => (b?.type === 'thinking' ? thoughtOf(b.thinking) : { type: b?.type, text: b?.text || '' }));
+}
+
+// The most of one thought's text the phone keeps.
+const THOUGHT_LIMIT = 16 * 1024;
+
+function thoughtOf(text) {
+  const whole = String(text || '');
+  return { type: 'thinking', text: whole.length > THOUGHT_LIMIT ? `${whole.slice(0, THOUGHT_LIMIT)}…` : whole };
 }
 
 function diffCounts(diff) {
@@ -1891,6 +1899,27 @@ function toolRow(item, expanded, reveal, fetchImage) {
   return row;
 }
 
+// What the agent thinks, or says between its tools (providers send both as a
+// thought): whole while it is being written (`live`), then its first lines,
+// and a tap shows the rest.
+function thoughtRow(text, key, live, expanded, reveal) {
+  const button = h('button', {
+    class: 'thought', type: 'button',
+    onclick: () => {
+      if (live) return;
+      const open = !expanded.delete(key);
+      if (open) expanded.add(key);
+      show(open);
+      if (open) reveal?.(button);
+    },
+  },
+  h('span', { class: 'eyebrow' }, ui(live ? 'thinking' : 'thought')),
+  h('span', { class: 'thought-text' }, text));
+  const show = (open) => button.setAttribute('aria-expanded', String(open));
+  show(live || expanded.has(key));
+  return button;
+}
+
 // Thumbnails of a message's or a tool's images; a tap shows one full size.
 // One sent by reference is fetched with `fetchImage` once (every draw waits
 // on the same fetch) and kept on the image.
@@ -2025,10 +2054,12 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
       return h('div', { class: 'prompt' }, h('div', { class: 'prompt-body' }, h('span', {}, item.text), imageStrip(item.images, ctx.fetchImage, item.held)));
     case 'assistant': {
       const text = item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
-      if (!text && !item.error) return h('span', { hidden: true });
-      return h('div', { class: 'say' }, h('div', { class: 'md' },
+      const thoughts = item.blocks.map((b, i) => (b.type === 'thinking' && b.text.trim()
+        ? thoughtRow(b.text.trim(), `${item.id}-${i}`, item.streaming && i === item.blocks.length - 1, expanded, ctx.reveal) : null)).filter(Boolean);
+      if (!text && !item.error && !thoughts.length) return h('span', { hidden: true });
+      return h('div', { class: 'say' }, thoughts, text || item.error ? h('div', { class: 'md' },
         text ? markdown(text) : null,
-        item.error ? h('p', { class: 'fail' }, item.error) : null));
+        item.error ? h('p', { class: 'fail' }, item.error) : null) : null);
     }
     case 'tool':
       if (item.surface && ctx.surfaces?.get(item.surface)) {
@@ -2069,6 +2100,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     working: false,
     startedAt: null,
     loaded: false,
+    start: '', // where the snapshot starts, its `historyBefore`
     ended: null,
     model: null,
     queue: [],
@@ -2148,6 +2180,13 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     return { kind: 'custom', id: `custom-${c.items.length - c.prepended}`, customType: m.customType || '', details: m.details || null, text: textOf(m.content) };
   }
 
+  // The agent's messages are named too, for the thoughts the reader opens in
+  // them: by where the snapshot starts, so one that starts elsewhere gives
+  // other names, and their place among themselves, which a notice only this
+  // page shows doesn't move. Those of earlier pages are below 0.
+  const says = (items) => items.filter((item) => item.kind === 'assistant').length;
+  const sayId = (n = says(c.items.slice(c.prepended))) => `say-${c.start}-${n}`;
+
   function userText(message) {
     const text = textOf(message.content);
     return text.startsWith(AGENT_WAKE) ? null : text;
@@ -2215,6 +2254,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     items.forEach((item, i) => {
       if (item.kind === 'shell' || item.kind === 'custom') item.id = `${item.kind}-${first + i}`;
     });
+    let say = at ?? -says(items) - says(c.items.slice(0, c.prepended));
+    for (const item of items) if (item.kind === 'assistant') item.id = sayId(say++);
     return items;
   }
 
@@ -2246,6 +2287,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
 
   function loadSnapshot(snap) {
     c.items = [];
+    c.start = snap?.historyBefore || '';
     c.before = snap?.historyBefore || null;
     c.page = null;
     c.older = [];
@@ -2327,7 +2369,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           if (text != null) push({ kind: 'user', text, images: imagesOf(m.content) });
         } else if (m.role === 'assistant') {
           closeStream();
-          push({ kind: 'assistant', blocks: blocksOf(m.content), streaming: true, error: null });
+          push({ kind: 'assistant', id: sayId(), blocks: blocksOf(m.content), streaming: true, error: null });
           c.streamIx = c.items.length - 1;
         }
         break;
@@ -2336,7 +2378,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         const update = r.assistantMessageEvent || {};
         if (c.streamIx == null) {
           // Attached mid-message: the snapshot didn't hold it yet.
-          push({ kind: 'assistant', blocks: [], streaming: true, error: null });
+          push({ kind: 'assistant', id: sayId(), blocks: [], streaming: true, error: null });
           c.streamIx = c.items.length - 1;
         }
         const item = c.items[c.streamIx];
@@ -2351,7 +2393,12 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
             else item.blocks[at] = { type: 'text', text: update.delta || '' };
             break;
           case 'text_end': item.blocks[at] = { type: 'text', text: update.content || block.text || '' }; break;
-          case 'thinking_start': case 'thinking_delta': case 'thinking_end': item.blocks[at] = { type: 'thinking', text: '' }; break;
+          case 'thinking_start': item.blocks[at] = thoughtOf(''); break;
+          case 'thinking_delta':
+            if (block.type !== 'thinking') item.blocks[at] = thoughtOf(update.delta);
+            else if (block.text.length <= THOUGHT_LIMIT) item.blocks[at] = thoughtOf(block.text + (update.delta || ''));
+            break;
+          case 'thinking_end': if (block.type !== 'thinking' || update.content) item.blocks[at] = thoughtOf(update.content); break;
           default: break;
         }
         touch(item);
@@ -2459,7 +2506,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     asked: null, // the questions as last drawn
     stick: true, // the transcript follows its end until the reader scrolls up
   });
-  const expanded = new Set(); // the tool calls the reader opened, by id
+  const expanded = new Set(); // the tool calls and thoughts the reader opened, by id
   const collapsedTools = new Set(); // the runs of calls the reader folded, by their first
   // The composer bar: what the agent runs with, and what the session's
   // Gentle Shell extension reports (null: not asked yet; `desktop` false:

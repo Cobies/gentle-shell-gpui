@@ -2496,6 +2496,8 @@
   "phone.ui.composer_waits": "Answer the question or write to the agent…",
   "phone.ui.bar_label": "Session options, scrolls sideways",
   "phone.ui.question": "Question",
+  "phone.ui.thinking": "Thinking…",
+  "phone.ui.thought": "Thought",
   "phone.ui.steps": "{n} steps",
   "phone.ui.steps_done": "{n} done",
   "phone.ui.steps_running": "{n} running",
