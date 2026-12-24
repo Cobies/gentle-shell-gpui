@@ -1706,11 +1706,13 @@ export function blocksOf(content) {
 // The most characters of one thought the phone keeps.
 const THOUGHT_LIMIT = 16_000;
 
-// `done` once it is written whole, though its message goes on.
+// `done` once it is written whole, though its message goes on; `cut` once it
+// passed the limit.
 function thoughtOf(text, done = false) {
   const whole = String(text || '');
   // Never half of a character that takes two places.
-  return { type: 'thinking', done, text: whole.length > THOUGHT_LIMIT ? `${whole.slice(0, THOUGHT_LIMIT).replace(/[\uD800-\uDBFF]$/, '')}…` : whole };
+  const cut = whole.length > THOUGHT_LIMIT;
+  return { type: 'thinking', done, cut, text: cut ? `${whole.slice(0, THOUGHT_LIMIT).replace(/[\uD800-\uDBFF]$/, '')}…` : whole };
 }
 
 function diffCounts(diff) {
@@ -1948,6 +1950,17 @@ function thoughtRow(text, key, live, expanded, reveal) {
   return button;
 }
 
+// A thought keeps the keyboard's focus when its message is drawn again: which
+// one has it in `region`, and back to it there.
+function focusedThought(region) {
+  const focused = document.activeElement;
+  return focused && region.contains(focused) ? focused.getAttribute('data-key') : null;
+}
+
+function focusThought(region, key) {
+  if (key) [...region.querySelectorAll('.thought')].find((el) => el.getAttribute('data-key') === key)?.focus({ preventScroll: true });
+}
+
 // Thumbnails of a message's or a tool's images; a tap shows one full size.
 // One sent by reference is fetched with `fetchImage` once (every draw waits
 // on the same fetch) and kept on the image.
@@ -2139,7 +2152,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     working: false,
     startedAt: null,
     loaded: false,
-    start: '', // where the snapshot starts, its `historyBefore`
+    start: '', // the snapshot's conversation, and where it starts (`historyBefore`)
     ended: null,
     model: null,
     queue: [],
@@ -2220,8 +2233,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   }
 
   // The agent's messages are named too, for the thoughts the reader opens in
-  // them: by where the snapshot starts, so one that starts elsewhere gives
-  // other names, and their place among themselves, which a notice only this
+  // them: by the snapshot's conversation and where it starts, so another one
+  // gives other names, and their place among themselves, which a notice only this
   // page shows doesn't move. Those of earlier pages are below 0.
   const says = (items) => items.filter((item) => item.kind === 'assistant').length;
   const sayId = (n = says(c.items.slice(c.prepended))) => `say-${c.start}-${n}`;
@@ -2326,7 +2339,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
 
   function loadSnapshot(snap) {
     c.items = [];
-    c.start = snap?.historyBefore || '';
+    c.start = `${snap?.state?.sessionFile || ''}-${snap?.historyBefore || ''}`;
     c.before = snap?.historyBefore || null;
     c.page = null;
     c.older = [];
@@ -2435,7 +2448,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           case 'thinking_start': item.blocks[at] = thoughtOf(''); break;
           case 'thinking_delta':
             if (block.type !== 'thinking') item.blocks[at] = thoughtOf(update.delta);
-            else if (block.text.length <= THOUGHT_LIMIT) item.blocks[at] = thoughtOf(block.text + (update.delta || ''));
+            else if (!block.cut) item.blocks[at] = thoughtOf(block.text + (update.delta || ''));
             break;
           case 'thinking_end': item.blocks[at] = thoughtOf(update.content || (block.type === 'thinking' ? block.text : ''), true); break;
           default: break;
@@ -2878,8 +2891,10 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     frame = 0;
     if (c.reset) {
       c.stick = true;
+      const focused = focusedThought(tx);
       tx.replaceChildren();
       for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
+      focusThought(tx, focused);
       if (c.loaded && !c.items.length && !c.ended && !c.before) tx.append(h('p', { class: 'line first' }, 'No messages yet. Write the first one below.'));
       c.reset = false;
       drawEarlier();
@@ -2896,11 +2911,9 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       for (const item of c.dirty) {
         const node = renderItem(item, expanded, rctx);
         if (item.el?.isConnected) {
-          // A thought keeps the keyboard's focus while its message goes on.
-          const focused = document.activeElement;
-          const key = focused && item.el.contains(focused) ? focused.getAttribute('data-key') : null;
+          const focused = focusedThought(item.el);
           item.el.replaceWith(node);
-          if (key) [...node.querySelectorAll('.thought')].find((el) => el.getAttribute('data-key') === key)?.focus({ preventScroll: true });
+          focusThought(node, focused);
         } else {
           tx.append(node);
         }

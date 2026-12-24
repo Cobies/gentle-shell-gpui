@@ -4246,6 +4246,32 @@ test('a character that takes two places is not cut in half', async (t) => {
   assert.ok(thoughtsOf(root)[0][0].endsWith('🙂…'));
 });
 
+test('a thought cut while it is written takes no more text', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Long', cwd: '/work/x' });
+  stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
+  stream.fire('record', { type: 'message_start', message: { role: 'assistant', content: [] } });
+  for (const delta of ['a'.repeat(15_999), '🙂', 'b']) thinks(stream, 'thinking_delta', { delta });
+  await settle();
+  assert.equal(thoughtsOf(root)[0][0], `${'a'.repeat(15_999)}…`);
+});
+
+test('a reconnection keeps the thought opened and focused, unless the session holds another conversation', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'idle', title: 'Long', cwd: '/work/x' });
+  const says = async (text, sessionFile) => {
+    stream.fire('snapshot', { messages: [thinking(text)], state: { sessionFile }, questions: [] });
+    await settle();
+  };
+  await says('one', '/a.jsonl');
+  thoughtRows(root)[0].focus();
+  await thoughtRows(root)[0].click();
+  await says('one', '/a.jsonl');
+  assert.deepEqual(thoughtsOf(root), [['one', 'true']]);
+  assert.equal(document.activeElement, thoughtRows(root)[0]);
+  await says('other', '/b.jsonl');
+  assert.deepEqual(thoughtsOf(root), [['other', 'false']]);
+  assert.notEqual(document.activeElement, thoughtRows(root)[0]);
+});
+
 test('a thought written whole folds at once, and keeps the focus while its message goes on', async (t) => {
   const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Long', cwd: '/work/x' });
   stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
@@ -4273,7 +4299,7 @@ test('thoughts and text show in the order they were written, and hidden thoughts
   page(t);
   assert.deepEqual(parts().map(textOf), ['Before.', 'ThoughtReason', 'After.End.']);
   app.showThoughts(false);
-  assert.equal(parts().length, 1);
+  assert.deepEqual(parts().map(textOf), ['Before.After.End.']);
 });
 
 test('a thought opened stays open under an earlier page and in a snapshot that starts at the same place, and opens no other', async (t) => {
