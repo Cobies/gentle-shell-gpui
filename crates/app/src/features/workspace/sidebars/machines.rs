@@ -476,7 +476,7 @@ impl Workspace {
 
     /// The ids of this machine's sessions its server lists as stopped,
     /// failing.
-    pub(super) fn failed_here(&self, cx: &App) -> Vec<String> {
+    pub(in super::super) fn failed_here(&self, cx: &App) -> Vec<String> {
         remote::get(cx)
             .and_then(|state| {
                 state
@@ -3052,8 +3052,8 @@ pub(super) mod launcher_tests {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use gpui_kit::TestAppContext;
     use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{App, TestAppContext};
     use pi_rpc::remote::relay::SessionInfo;
 
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
@@ -3061,10 +3061,10 @@ mod tests {
 
     use super::super::super::remote_close;
     use super::super::super::render::tests::drawn_workspace;
-    use super::super::super::{Space, Tab, TabState};
+    use super::super::super::{Space, Tab, TabState, Workspace};
     use super::{Placement, SavedMachine, SessionRef, remote};
     use crate::features::workspaces::{SavedPane, SavedTab};
-    use crate::shared::pane::{PaneKind, PaneTree};
+    use crate::shared::pane::{PaneKind, PaneTree, SplitAxis};
     use gentle_core::remote_machines::SshAddress;
 
     use super::Scratch;
@@ -3096,6 +3096,85 @@ mod tests {
                 stamps: Default::default(),
             }),
         }
+    }
+
+    /// Issue #586 (review): an agent this machine's server lists as stopped,
+    /// failing, shows no success for the run it ended unseen: not in its
+    /// workspace's activity, nor in the horizontal strip. Another pane of
+    /// its tab that finished well still does.
+    #[gpui_kit::test]
+    fn a_failed_agents_unseen_run_counts_as_no_success(cx: &mut TestAppContext) {
+        use gentle_core::tab_attention::TabStatus;
+
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-failed-unseen-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut space = Space::new("app".into(), root.clone());
+        let mut tab = served_tab(1, "broken", &root);
+        if let (TabState::Unbuilt(saved), TabState::Unbuilt(other)) =
+            (&mut tab.state, served_tab(2, "fine", &root).state)
+        {
+            saved.layout = PaneTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio: 0.5,
+                first: Box::new(saved.layout.clone()),
+                second: Box::new(other.layout),
+            };
+        }
+        space.tabs.push(tab);
+        // The tabs keep their session views without starting an agent.
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        cx.update(|_, cx| remote::load(Some(store), Some(dir), false, cx));
+        let broken = SessionInfo {
+            activity: Some(pi_rpc::remote::relay::Activity::Error),
+            error: Some("boom".into()),
+            ..listed("broken", &root)
+        };
+        let sessions = vec![broken, listed("fine", &root)];
+        cx.update(|_, cx| remote::serve_this_machine(recorded().0, sessions, cx));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.ensure_tab_built(0, 0, window, cx);
+                let pane = |served: &str, ws: &Workspace, cx: &App| {
+                    ws.spaces[0].tabs[0]
+                        .leaves()
+                        .into_iter()
+                        .find(|id| {
+                            ws.pane_agent(*id, cx)
+                                .is_some_and(|agent| agent.read(cx).served() == Some(served))
+                        })
+                        .unwrap()
+                };
+                let (broken, fine) = (pane("broken", ws, cx), pane("fine", ws, cx));
+                let failed = ws.failed_here(cx);
+                let seen = |ws: &Workspace, cx: &App| {
+                    (
+                        ws.space_activity(&ws.spaces[0], &failed, cx).done,
+                        ws.strip_status(&ws.spaces[0].tabs[0], &failed, cx),
+                    )
+                };
+
+                ws.panes.get_mut(&broken).unwrap().done_unseen = true;
+                assert_eq!(seen(ws, cx), (0, None), "the failed agent alone");
+
+                ws.panes.get_mut(&fine).unwrap().done_unseen = true;
+                assert_eq!(
+                    seen(ws, cx),
+                    (1, Some(TabStatus::DoneUnseen)),
+                    "the other pane finished without failing"
+                );
+            })
+        });
     }
 
     /// A machine's connection whose other end records each message sent.

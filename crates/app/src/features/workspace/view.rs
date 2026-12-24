@@ -6,7 +6,7 @@ use super::tab_panel::TabMenu;
 use super::*;
 use crate::shared::button::ActionButton;
 use crate::shared::language;
-use gentle_core::tab_attention::{TabStatus, tab_status};
+use gentle_core::tab_attention::{TabStatus, tab_status, tile_status};
 use gpui_kit::component::Selectable as _;
 
 impl Workspace {
@@ -55,16 +55,40 @@ impl Workspace {
         }
     }
 
+    /// Pane `id`'s own state; no success while its agent is one of `failed`
+    /// ([`Self::failed_here`]).
+    fn pane_status(&self, id: PaneId, failed: &[String], cx: &App) -> Option<TabStatus> {
+        let pane = self.panes.get(&id)?;
+        let failed = self.pane_failed(id, failed, cx);
+        tile_status(pane.needs_you, pane.running, failed, pane.done_unseen)
+    }
+
+    /// The status the horizontal strip draws for `tab`: the strongest of its
+    /// panes'.
+    pub(super) fn strip_status(&self, tab: &Tab, failed: &[String], cx: &App) -> Option<TabStatus> {
+        let panes: Vec<_> = tab
+            .leaves()
+            .into_iter()
+            .filter_map(|id| self.pane_status(id, failed, cx))
+            .collect();
+        let any = |status| panes.contains(&status);
+        tab_status(
+            any(TabStatus::NeedsYou),
+            any(TabStatus::Running),
+            any(TabStatus::DoneUnseen),
+        )
+    }
+
     /// What the agents of `space` do. A tab not built yet has no
     /// panes, so it counts as idle.
-    pub(super) fn space_activity(&self, space: &Space) -> Activity {
+    pub(super) fn space_activity(&self, space: &Space, failed: &[String], cx: &App) -> Activity {
         let mut activity = Activity::default();
         for id in space.tabs.iter().flat_map(|tab| tab.leaves()) {
-            match self.panes.get(&id) {
-                Some(pane) if pane.needs_you => activity.needs_you += 1,
-                Some(pane) if pane.running => activity.working += 1,
-                Some(pane) if pane.done_unseen => activity.done += 1,
-                _ => {}
+            match self.pane_status(id, failed, cx) {
+                Some(TabStatus::NeedsYou) => activity.needs_you += 1,
+                Some(TabStatus::Running) => activity.working += 1,
+                Some(TabStatus::DoneUnseen) => activity.done += 1,
+                None => {}
             }
         }
         activity
@@ -82,11 +106,12 @@ impl Workspace {
     }
 
     /// What the agents of the other workspaces do, for the workspace chip.
-    fn elsewhere_activity(&self) -> Activity {
+    fn elsewhere_activity(&self, cx: &App) -> Activity {
+        let failed = self.failed_here(cx);
         let mut total = Activity::default();
         for (index, space) in self.spaces.iter().enumerate() {
             if index != self.current {
-                let activity = self.space_activity(space);
+                let activity = self.space_activity(space, &failed, cx);
                 total.working += activity.working;
                 total.needs_you += activity.needs_you;
                 total.done += activity.done;
@@ -110,7 +135,7 @@ impl Workspace {
             |space| space.name.clone(),
         );
         // Agents in the other workspaces: a dot here, details in the switcher.
-        let elsewhere = self.elsewhere_activity();
+        let elsewhere = self.elsewhere_activity(cx);
         let (tip, dot) = if elsewhere.needs_you > 0 {
             (
                 language::text(cx, "workspace.chip.needs_you"),
@@ -234,6 +259,7 @@ impl Workspace {
         // Drawn in the chosen order; `i` stays the tab's own position, which
         // clicks, drops and closing act on.
         let order = self.tab_display_order(self.current, cx);
+        let failed = self.failed_here(cx);
         let close_label: SharedString = language::text(cx, "workspace.tabs.close").into();
         let strip = h_flex()
             .id("horizontal-tab-scroll")
@@ -249,15 +275,9 @@ impl Workspace {
                     .filter_map(|i| tabs.get(i).map(|tab| (i, tab)))
                     .map(|(i, tab)| {
                         let active = i == shown;
-                        let running = self.tab_running(tab);
-                        let needs_you = tab
-                            .leaves()
-                            .iter()
-                            .any(|id| self.panes.get(id).is_some_and(|pane| pane.needs_you));
-                        let done_unseen = tab
-                            .leaves()
-                            .iter()
-                            .any(|id| self.panes.get(id).is_some_and(|pane| pane.done_unseen));
+                        let status = self.strip_status(tab, &failed, cx);
+                        let running = status == Some(TabStatus::Running);
+                        let needs_you = status == Some(TabStatus::NeedsYou);
                         let asleep = self.tab_asleep(tab, cx);
                         let focused = tab.focused();
                         let saved = tab.state.saved_focused();
@@ -372,7 +392,7 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(match tab_status(needs_you, running, done_unseen) {
+                                    .child(match status {
                                         // The same slot as the spinner: amber while
                                         // an agent needs you, success when a run
                                         // ended unseen (issue #586).
@@ -489,7 +509,7 @@ impl Workspace {
                                     .child(Icon::new(IconName::X).xsmall())
                                     .test_support(),
                             )
-                            .when(running && !needs_you, |d| {
+                            .when(running, |d| {
                                 d.child(ui::tab_work_orbit(rems(8. / 16.), cx.reduce_motion()))
                             })
                             .when(asleep && !running && !needs_you, |d| {
@@ -1498,7 +1518,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         workspace.read_with(&cx, |ws, cx| {
             assert!(ws.panes[&agent].done_unseen, "the run ended unseen");
-            assert_eq!(ws.space_activity(&ws.spaces[0]).done, 1);
+            assert_eq!(ws.space_activity(&ws.spaces[0], &[], cx).done, 1);
             let tabs = ws.sidebar_tabs(0, cx);
             let entry = tabs.iter().find(|t| t.pane == Some(agent)).unwrap();
             assert!(entry.done_unseen, "the tab carries the mark");
@@ -1513,9 +1533,9 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
-        workspace.read_with(&cx, |ws, _| {
+        workspace.read_with(&cx, |ws, cx| {
             assert!(!ws.panes[&agent].done_unseen, "seen: the mark goes");
-            assert_eq!(ws.space_activity(&ws.spaces[0]).done, 0);
+            assert_eq!(ws.space_activity(&ws.spaces[0], &[], cx).done, 0);
         });
     }
 
@@ -1556,9 +1576,9 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
-        workspace.read_with(&cx, |ws, _| {
+        workspace.read_with(&cx, |ws, cx| {
             assert!(!ws.panes[&agent].done_unseen, "the pane was seen");
-            assert_eq!(ws.space_activity(&ws.spaces[0]).done, 0);
+            assert_eq!(ws.space_activity(&ws.spaces[0], &[], cx).done, 0);
         });
     }
 
@@ -1875,7 +1895,7 @@ pub(super) mod tests {
                     },
                 });
             }
-            let activity = ws.space_activity(&ws.spaces[0]);
+            let activity = ws.space_activity(&ws.spaces[0], &[], cx);
             assert_eq!(activity.needs_you, 1);
             assert_eq!(activity.working, 1);
             assert_eq!(activity.done, 1);

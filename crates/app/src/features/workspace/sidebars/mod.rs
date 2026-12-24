@@ -304,6 +304,7 @@ impl Workspace {
     /// selected none shows as current: there is one selection, and the
     /// shortcuts act on it.
     pub(super) fn sidebar_spaces(&self, cx: &App) -> Vec<SpaceEntry> {
+        let failed = self.failed_here(cx);
         self.spaces
             .iter()
             .enumerate()
@@ -312,7 +313,7 @@ impl Workspace {
                 name: space.name.clone().into(),
                 mark: Mark::of(space),
                 current: index == self.current && self.selected_machine.is_none(),
-                activity: self.space_activity(space),
+                activity: self.space_activity(space, &failed, cx),
                 tabs: space
                     .tabs
                     .iter()
@@ -519,10 +520,6 @@ impl Workspace {
         session.remote_session().map(|at| at.machine.clone())
     }
 
-    /// The tabs of workspace `index`: built ones with their panes' titles and
-    /// state, unbuilt ones from what was saved (idle, no live pane). Tabs
-    /// following another machine's session list under that machine.
-    /// They come in the order they are drawn ([`tab_order`]).
     /// Whether pane `id`'s agent is one of `failed` (this machine's server
     /// sessions listed as stopped, failing: [`Self::failed_here`]).
     pub(super) fn pane_failed(&self, id: PaneId, failed: &[String], cx: &App) -> bool {
@@ -533,6 +530,10 @@ impl Workspace {
             .is_some_and(|served| failed.iter().any(|id| id == served))
     }
 
+    /// The tabs of workspace `index`: built ones with their panes' titles and
+    /// state, unbuilt ones from what was saved (idle, no live pane). Tabs
+    /// following another machine's session list under that machine.
+    /// They come in the order they are drawn ([`tab_order`]).
     pub(super) fn sidebar_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
         let Some(space) = self.spaces.get(index) else {
             return Vec::new();
