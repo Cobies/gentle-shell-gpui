@@ -2646,7 +2646,7 @@ function page(t, machines = [], route) {
   const bar = new Dom('p');
   app.useShell(root, bar);
   app.useTexts(botCatalog);
-  Object.assign(app.state, { machines, linked: true, tried: true, filter: null, latest: new Map(), openShown: false });
+  Object.assign(app.state, { machines, linked: true, tried: true, filter: null, latest: new Map(), unsent: new Map(), openShown: false });
   t.mock.method(globalThis, 'fetch', route ?? (async (path, request) => answer({ ok: true, success: true, data: {}, session: 's9', _path: path, _body: request?.body })));
   t.after(() => {
     for (const leave of leaves) leave();
@@ -5494,6 +5494,12 @@ test('a tap on transcript text dismisses the composer without disturbing selecti
   assert.equal(document.activeElement, null, 'plain text');
 });
 
+test('the composer’s field keeps the height set as it grows; alone in its row it fills the width', () => {
+  assert.match(rule('.box textarea'), /flex: none/);
+  assert.match(rule('.composer.bot textarea'), /flex: 1/, 'beside Send it fills the row');
+  assert.match(rule('html.tight .composer textarea'), /flex: 1/);
+});
+
 test('one action in the composer: Stop while the agent works and nothing is typed, Send otherwise', async (t) => {
   const { root, stream } = conversationOf(t, { id: 's1', state: 'working', title: 'Busy', cwd: '/work/x' });
   stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
@@ -5506,6 +5512,310 @@ test('one action in the composer: Stop while the agent works and nothing is type
   await field.fire('input');
   assert.equal(act.getAttribute('aria-label'), 'Send to the running agent');
   assert.equal(all(root).filter((n) => String(n.className).split(' ').includes('stop')).length, 0, 'no separate Stop button');
+});
+
+// A working session with `steering` and `followUp` queued, whose agent answers
+// each command with `reply(command)` (thrown: refused); `sent` is every command.
+async function queuedOf(t, { steering = [], followUp = [] }, reply = () => ({})) {
+  app.useTexts(botCatalog);
+  const env = conversationOf(t, { id: 's1', state: 'working', title: 'Busy', cwd: '/work/x' });
+  env.stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
+  await settle();
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path !== 'api/command') return answer({});
+    const { command } = JSON.parse(options.body);
+    if (!['clear_queue', 'abort', 'steer', 'follow_up', 'prompt'].includes(command.type)) return answer({});
+    sent.push(command);
+    return reply(command);
+  });
+  env.stream.fire('record', { type: 'queue_update', steering, followUp });
+  await settle();
+  const field = byTag(classed(env.root, 'composer')[0], 'TEXTAREA')[0];
+  return { ...env, sent, field, rows: () => byTag(classed(env.root, 'queued')[0], 'LI').map(textOf) };
+}
+// What `clear_queue` answers: Pi's whole reply, its texts in `data`.
+const taken = (steering, followUp = []) => answer({ type: 'response', success: true, data: { steering, followUp } });
+const refusal = (error) => answer({ error }, 409);
+
+test('editing a queued message brings it to the composer ahead of the draft and queues the others again in order', async (t) => {
+  const { root, stream, sent, field } = await queuedOf(t, { steering: ['one', 'two', 'three'], followUp: ['later'] },
+    (x) => (x.type === 'clear_queue' ? taken(['one', 'two', 'three'], ['later']) : answer({})));
+  field.value = 'my draft';
+  await buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'steer', message: 'one' }, { type: 'steer', message: 'three' }, { type: 'follow_up', message: 'later' }]);
+  assert.equal(field.value, 'two\n\nmy draft');
+  stream.fire('record', { type: 'queue_update', steering: ['one', 'three'], followUp: ['later'] });
+  await settle();
+  assert.match(textOf(classed(root, 'queued')[0]), /3 queued/);
+});
+
+test('a queued message delivered before its edit is not invented: the rest is queued again and the draft stays', async (t) => {
+  const { root, sent, field } = await queuedOf(t, { steering: ['same', 'same'] },
+    (x) => (x.type === 'clear_queue' ? taken(['same']) : answer({})));
+  field.value = 'my draft';
+  await all(root).filter((n) => n.getAttribute?.('aria-label') === 'Edit queued message: same')[0].click();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'steer', message: 'same' }]);
+  assert.equal(field.value, 'my draft');
+  assert.match(root.textContent, /That message was already sent/);
+});
+
+test('an edit that finds the turn over sends nothing: every message waits in the composer, the edited one first', async (t) => {
+  let release;
+  const { root, stream, sent, field } = await queuedOf(t, { steering: ['one', 'two'] }, () => new Promise((resolve) => { release = resolve; }));
+  const editing = buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  stream.fire('record', { type: 'agent_end', messages: [] });
+  await settle();
+  release(taken(['one', 'two']));
+  await editing;
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }]);
+  assert.equal(field.value, 'two\n\none');
+});
+
+test('a message refused when queued again waits in the composer, and a failed edit leaves the queue as it was', async (t) => {
+  let broken = false;
+  const { root, stream, sent, field, rows } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (broken || x.type === 'steer' ? refusal('the agent said no') : taken(['one', 'two'])));
+  await buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  assert.equal(field.value, 'one\n\ntwo');
+  assert.match(root.textContent, /the agent said no/);
+  stream.fire('record', { type: 'queue_update', steering: ['three'], followUp: [] });
+  await settle();
+  broken = true;
+  await buttonNamed(root, 'Edit queued message: three').click();
+  await settle();
+  assert.deepEqual(rows(), ['threeEdit'], 'its row is back');
+  assert.equal(field.value, 'one\n\ntwo');
+  assert.deepEqual(sent.map((x) => x.type), ['clear_queue', 'steer', 'clear_queue']);
+});
+
+test('Send now stops the turn and sends everything queued as one new prompt', async (t) => {
+  const { root, sent, field } = await queuedOf(t, { steering: ['one'], followUp: ['later'] },
+    (x) => (x.type === 'clear_queue' ? taken(['one'], ['later']) : answer({})));
+  field.value = 'my draft';
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'abort' }, { type: 'prompt', message: 'one\n\nlater' }]);
+  assert.equal(field.value, 'my draft');
+});
+
+test('Send now keeps the messages in the composer when the turn could not be stopped', async (t) => {
+  const { root, sent, field } = await queuedOf(t, { steering: ['one'] },
+    (x) => (x.type === 'abort' ? refusal('the agent said no') : taken(['one'])));
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.deepEqual(sent.map((x) => x.type), ['clear_queue', 'abort']);
+  assert.equal(field.value, 'one');
+  assert.match(root.textContent, /Couldn't stop it: the agent said no/);
+});
+
+test('Stop puts the queued messages in the composer, unsent, and still stops when the queue can’t be read', async (t) => {
+  let broken = false;
+  const { root, sent, field } = await queuedOf(t, { steering: ['one'], followUp: ['later'] },
+    (x) => (x.type !== 'clear_queue' ? answer({}) : broken ? refusal('unknown command') : taken(['one'], ['later'])));
+  const stop = () => buttonNamed(root, 'Stop the agent').click();
+  await stop();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'abort' }]);
+  assert.equal(field.value, 'one\n\nlater');
+  field.value = '';
+  await field.fire('input');
+  broken = true;
+  sent.length = 0;
+  await stop();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'abort' }]);
+  assert.equal(field.value, '');
+});
+
+test('a tap edits the message it was shown on, though the queue moved before the row was drawn again', async (t) => {
+  const { root, stream, sent, field } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (x.type === 'clear_queue' ? taken(['two']) : answer({})));
+  const row = buttonNamed(root, 'Edit queued message: two');
+  stream.fire('record', { type: 'queue_update', steering: ['two'], followUp: [] });
+  await row.click();
+  await settle();
+  assert.equal(field.value, 'two');
+  assert.deepEqual(sent, [{ type: 'clear_queue' }]);
+});
+
+test('a photo still queued after a failed edit keeps its warning', async (t) => {
+  const { root, stream } = await queuedOf(t, {}, (x) => (x.type === 'clear_queue' ? refusal('no') : answer({})));
+  globalThis.FileReader = class { readAsDataURL() { this.result = 'data:image/png;base64,AA=='; queueMicrotask(() => this.onload()); } };
+  t.after(() => { delete globalThis.FileReader; });
+  const picker = byTag(root, 'INPUT').find((n) => n.getAttribute('type') === 'file');
+  for (const fn of picker.listeners.change) fn({ target: { files: [{ name: 'p.png', type: 'image/png', size: 8 }], value: '' } });
+  await settle();
+  await classed(root, 'composer')[0].fire('submit');
+  await settle();
+  // The answer to the send may arrive before its record.
+  stream.fire('record', { type: 'queue_update', steering: ['one', ''], followUp: [] });
+  await settle();
+  const warned = () => /Queued photos are lost/.test(root.textContent);
+  assert.ok(warned());
+  await buttonNamed(root, 'Edit queued message: one').click();
+  await settle();
+  assert.ok(warned());
+});
+
+test('a send and the queue wait for each other, so no message is taken twice', async (t) => {
+  let release;
+  const { root, sent, field } = await queuedOf(t, { steering: ['one'] },
+    (x) => new Promise((resolve) => { release = () => resolve(x.type === 'clear_queue' ? taken(['one']) : answer({})); }));
+  const composer = classed(root, 'composer')[0];
+  const row = buttonNamed(root, 'Edit queued message: one');
+  const now = buttonNamed(root, 'Send now');
+  field.value = 'two';
+  const sending = composer.fire('submit');
+  await settle();
+  row.click();
+  now.click();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'steer', message: 'two' }]);
+  release();
+  await sending;
+  await settle();
+  buttonNamed(root, 'Send now').click();
+  await settle();
+  field.value = 'three';
+  composer.fire('submit');
+  await settle();
+  assert.deepEqual(sent.slice(1), [{ type: 'clear_queue' }]);
+});
+
+test('messages taken out of the queue and refused after leaving wait in the composer of the next visit', async (t) => {
+  let release;
+  const { root, view, field } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (x.type === 'clear_queue' ? new Promise((resolve) => { release = resolve; }) : x.message === 'one' ? refusal('no') : answer({})));
+  field.value = '';
+  const editing = buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  view.leave();
+  release(taken(['one', 'two']));
+  await editing;
+  await settle();
+  const again = () => {
+    const visit = app.conversation('m', 's1');
+    const { value } = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
+    visit.leave();
+    return value;
+  };
+  assert.equal(again(), 'one');
+  assert.equal(again(), 'one', 'until it is sent');
+});
+
+test('a text refused after its conversation was opened again reaches that screen', async (t) => {
+  let release;
+  const { root, view, stream, sources, leaves } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (x.type === 'clear_queue' ? new Promise((resolve) => { release = resolve; }) : refusal('no')));
+  const editing = buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  view.leave();
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const visit = app.conversation('m', 's1');
+  leaves.push(() => visit.leave());
+  const again = sources.filter((s) => s.url.startsWith('api/session')).at(-1);
+  assert.notEqual(again, stream);
+  again.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
+  const field = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
+  field.value = 'draft';
+  release(taken(['one', 'two']));
+  await editing;
+  await settle();
+  t.mock.timers.tick(1000);
+  assert.equal(field.value, 'one\n\ntwo\n\ndraft');
+  assert.equal(classed(root, 'act')[0].dataset.mode, 'send');
+});
+
+test('a text that comes back while another is being sent waits for it, so the one sent is not kept', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { root } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });
+  let answered;
+  t.mock.method(globalThis, 'fetch', async (path) => (path === 'api/command' ? new Promise((resolve) => { answered = () => resolve(answer({ success: true })); }) : answer({})));
+  const composer = classed(root, 'composer')[0];
+  const field = byTag(composer, 'TEXTAREA')[0];
+  field.value = 'new';
+  const sending = composer.fire('submit');
+  await settle();
+  app.state.unsent.set('m\ns1', ['old']);
+  t.mock.timers.tick(1000);
+  assert.equal(field.value, 'new');
+  answered();
+  await sending;
+  await settle();
+  t.mock.timers.tick(1000);
+  assert.equal(field.value, 'old');
+});
+
+test('a draft typed while the agent restarts is kept on leaving, and the command is not', async (t) => {
+  const { root, view } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });
+  t.mock.method(globalThis, 'fetch', async (path) => (path === 'api/restart' ? new Promise(() => {}) : answer({})));
+  const composer = () => classed(root, 'composer')[0];
+  const field = () => byTag(composer(), 'TEXTAREA')[0];
+  let visit = view;
+  for (const [typed, kept] of [['/reload', ''], ['next task', 'next task']]) {
+    field().value = '/reload';
+    composer().fire('submit');
+    await settle();
+    field().value = typed;
+    visit.leave();
+    visit = app.conversation('m', 's1');
+    assert.equal(field().value, kept);
+  }
+  visit.leave();
+});
+
+test('Send now says why when the queue can’t be taken out', async (t) => {
+  const { root } = await queuedOf(t, { steering: ['one'] }, (x) => (x.type === 'clear_queue' ? refusal('not now') : answer({})));
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.match(root.textContent, /not now/);
+});
+
+test('what is typed and not sent waits for the next visit, and what was sent does not', async (t) => {
+  let answered;
+  const { root, view } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });
+  const composer = () => classed(root, 'composer')[0];
+  const field = () => byTag(composer(), 'TEXTAREA')[0];
+  const send = (reply) => t.mock.method(globalThis, 'fetch', async (path) => (path === 'api/command' ? new Promise((resolve) => { answered = () => resolve(reply); }) : answer({})));
+  field().value = 'half a thought';
+  view.leave();
+  let visit = app.conversation('m', 's1');
+  assert.equal(field().value, 'half a thought');
+  assert.equal(classed(root, 'act')[0].className.includes('idle'), false, 'ready to send');
+  for (const [reply, kept] of [[refusal('no'), 'half a thought'], [answer({ success: true }), '']]) {
+    send(reply);
+    const sending = composer().fire('submit');
+    await settle();
+    visit.leave();
+    answered();
+    await sending;
+    await settle();
+    visit = app.conversation('m', 's1');
+    assert.equal(field().value, kept);
+  }
+  visit.leave();
+});
+
+test('nothing is sent ahead of the queue while an edit waits, and leaving the screen queues every message again', async (t) => {
+  let release;
+  const { root, view, sent, field } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (x.type === 'clear_queue' ? new Promise((resolve) => { release = resolve; }) : answer({})));
+  const editing = buttonNamed(root, 'Edit queued message: one').click();
+  await settle();
+  field.value = 'too early';
+  await classed(root, 'composer')[0].fire('submit');
+  assert.deepEqual(sent, [{ type: 'clear_queue' }]);
+  view.leave();
+  release(taken(['one', 'two']));
+  await editing;
+  await settle();
+  assert.deepEqual(sent.slice(1), [{ type: 'steer', message: 'one' }, { type: 'steer', message: 'two' }]);
 });
 
 test('a photo attached while the agent works turns Stop into Send: the tap sends it as a steer and never stops the agent', async (t) => {
@@ -7094,4 +7404,350 @@ test('question cards give way when the conversation column runs short', () => {
   // scroll inside themselves instead.
   assert.match(rule('.asks'), /flex: 0 1 auto/);
   assert.match(rule('.asks'), /overflow-y: auto/);
+});
+
+// ---------------------------------------------------------------------------
+// Files attached to a message
+
+const MB = 1024 * 1024;
+const doc = (name, size = 8, type = 'application/pdf') => ({ name, type, size });
+
+// A conversation whose `save_file` is answered by `save(command, n)`; `sent` has every
+// `save_file`, `prompt` and `steer`. A file reads as its name's bytes.
+async function filesOf(t, { working = false, save = (x, n) => answer({ success: true, data: { path: `/up/${n}/${x.name}` } }), message = () => answer({ success: true }), machine } = {}) {
+  app.useTexts(botCatalog);
+  globalThis.FileReader = class { readAsDataURL(file) { this.result = `data:${file.type};base64,${btoa(file.name)}`; queueMicrotask(() => this.onload()); } };
+  t.after(() => { delete globalThis.FileReader; });
+  const entry = { id: 's1', state: working ? 'working' : 'idle', title: 'Work', cwd: '/work/x' };
+  const env = conversationOf(t, entry, machine?.(entry));
+  env.stream.fire('snapshot', { messages: [], state: { isStreaming: working }, questions: [] });
+  await settle();
+  const sent = [];
+  let saves = 0;
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    const { command } = JSON.parse(options.body);
+    if (path !== 'api/command' || !['save_file', 'prompt', 'steer'].includes(command.type)) return answer({ success: true, data: {} });
+    sent.push(command);
+    return command.type === 'save_file' ? save(command, ++saves) : message(command);
+  });
+  const composer = classed(env.root, 'composer')[0];
+  const field = byTag(composer, 'TEXTAREA')[0];
+  const picker = byTag(env.root, 'INPUT').find((n) => n.getAttribute('type') === 'file');
+  return {
+    ...env, sent, field, picker,
+    act: classed(env.root, 'act')[0],
+    attach: async (...files) => {
+      for (const fn of picker.listeners.change) fn({ target: { files, value: '' } });
+      await settle();
+    },
+    submit: async (text = field.value) => {
+      field.value = text;
+      await composer.fire('submit');
+      await settle();
+    },
+    attached: () => byTag(classed(env.root, 'thumbs')[0], 'LI').map(textOf),
+    error: () => textOf(classed(composer, 'err')[0]),
+  };
+}
+const saveOf = (name) => ({ type: 'save_file', name, data: btoa(name) });
+
+test('any file is attached with its name, size and a remove button, and an image still travels as one', async (t) => {
+  const { root, picker, attach, attached, submit, act, sent } = await filesOf(t, { working: true });
+  assert.equal(picker.getAttribute('accept'), null, 'the clip takes any file');
+  assert.equal(act.getAttribute('aria-label'), 'Stop the agent');
+  // iOS and Android give many files no type, and some no name.
+  await attach(doc('report.pdf', 1536), doc('data', 12, ''), doc('', 3 * MB, ''), { name: 'shot.png', type: 'image/png', size: 8 });
+  assert.deepEqual(attached(), ['', 'report.pdf1.5 KB', 'data12 B', 'file3.0 MB']);
+  assert.equal(act.getAttribute('aria-label'), 'Send to the running agent', 'a file is something to send');
+  await buttonNamed(root, 'Remove file').click();
+  await submit('look');
+  assert.deepEqual(sent, [
+    saveOf('report.pdf'),
+    saveOf('data'),
+    { type: 'steer', message: 'look\n\nAttached files:\n- /up/1/report.pdf\n- /up/2/data', images: [pic('image/png', btoa('shot.png'))] },
+  ]);
+  assert.deepEqual(attached(), []);
+  assert.equal(act.getAttribute('aria-label'), 'Stop the agent');
+});
+
+test('pasted files are attached, and the text copied with one still pastes', async (t) => {
+  const { field, attached } = await filesOf(t);
+  const paste = async (text) => {
+    let kept = true;
+    await Promise.all(field.listeners.paste.map((fn) => fn({
+      clipboardData: { items: [{ kind: 'string', type: 'text/plain' }, { kind: 'file', type: '', getAsFile: () => doc('notes.zip') }], getData: () => text },
+      preventDefault() { kept = false; },
+    })));
+    await settle();
+    return kept;
+  };
+  assert.equal(await paste(''), false);
+  assert.equal(await paste('its text'), true);
+  assert.deepEqual(attached(), ['notes.zip8 B', 'notes.zip8 B']);
+});
+
+test('a message takes up to 15 MB of files: one past it is refused by name and the others stay', async (t) => {
+  const { attach, attached, error } = await filesOf(t);
+  await attach(doc('a.mov', 10 * MB), doc('b.mov', 5 * MB + 1), doc('c.mov', 5 * MB), { name: 'big.gif', type: 'image/gif', size: MB });
+  assert.deepEqual(attached(), ['', 'a.mov10.0 MB', 'c.mov5.0 MB']);
+  assert.match(error(), /b\.mov.*15 MB/);
+  assert.doesNotMatch(error(), /[ac]\.mov/);
+});
+
+test('files alone make a message of their block, and a command with a file is a message', async (t) => {
+  const { attach, submit, sent } = await filesOf(t);
+  await attach(doc('a.pdf'));
+  await submit('');
+  await attach(doc('b.pdf'));
+  await submit('/reload');
+  assert.deepEqual(sent.filter((x) => x.type !== 'save_file'), [
+    { type: 'prompt', message: 'Attached files:\n- /up/1/a.pdf' },
+    { type: 'prompt', message: '/reload\n\nAttached files:\n- /up/2/b.pdf' },
+  ]);
+});
+
+test('files added to a queued message being edited join the ones it names', async (t) => {
+  const { attach, submit, sent } = await filesOf(t);
+  await attach(doc('b.pdf'));
+  await submit('read\n\nAttached files:\n- C:\\up\\a.pdf');
+  assert.equal(sent.at(-1).message, 'read\n\nAttached files:\n- C:\\up\\a.pdf\n- /up/1/b.pdf');
+});
+
+test('queued messages with files joined with others or a draft keep one block, at the end', async (t) => {
+  const block = (...paths) => `Attached files:\n${paths.map((path) => `- ${path}`).join('\n')}`;
+  const queue = [`one\n\n${block('/up/a.pdf')}`, block('/up/b.pdf')];
+  const { root, stream, sent, field } = await queuedOf(t, { steering: queue }, (x) => (x.type === 'clear_queue' ? taken(queue) : answer({})));
+  field.value = 'my draft';
+  await buttonNamed(root, 'Edit queued message: one').click();
+  await settle();
+  assert.equal(field.value, `one\n\nmy draft\n\n${block('/up/a.pdf')}`);
+  stream.fire('record', { type: 'queue_update', steering: queue, followUp: [] });
+  await settle();
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { type: 'prompt', message: `one\n\n${block('/up/a.pdf', '/up/b.pdf')}` });
+});
+
+test('a failed send keeps the text and the files, and the next one saves only what is missing', async (t) => {
+  let broken = 'save';
+  const { attach, submit, attached, field, error, sent } = await filesOf(t, {
+    save: (x) => (broken === 'save' && x.name === 'b.pdf' ? answer({ success: false, error: 'the disk is full' }) : answer({ success: true, data: { path: `/up/${x.name}` } })),
+    message: () => (broken === 'send' ? refusal('the agent said no') : answer({ success: true })),
+  });
+  await attach(doc('a.pdf'), doc('b.pdf'));
+  const names = () => sent.splice(0).map((x) => x.name || x.type);
+  await submit('look');
+  assert.deepEqual(names(), ['a.pdf', 'b.pdf']);
+  assert.equal(error(), 'the disk is full');
+  broken = 'send';
+  await submit();
+  assert.deepEqual(names(), ['b.pdf', 'prompt']);
+  assert.equal(error(), 'the agent said no');
+  assert.equal(field.value, 'look');
+  assert.deepEqual(attached(), ['a.pdf8 B', 'b.pdf8 B']);
+  broken = '';
+  await submit();
+  assert.deepEqual(sent, [{ type: 'prompt', message: 'look\n\nAttached files:\n- /up/a.pdf\n- /up/b.pdf' }]);
+  assert.deepEqual([field.value, error(), attached()], ['', '', []]);
+});
+
+test('files attached while a send is on its way stay for the next message, with a 15 MB of their own', async (t) => {
+  const waiting = [];
+  const { attach, submit, attached, error, sent, stream } = await filesOf(t, {
+    working: true,
+    save: (x) => new Promise((resolve) => { waiting.push(() => resolve(answer({ success: true, data: { path: `/up/${x.name}` } }))); }),
+  });
+  await attach(doc('a.mov', 10 * MB));
+  const sending = submit('one');
+  await settle();
+  await attach(doc('b.mov', 10 * MB));
+  assert.equal(error(), '');
+  // The turn ended meanwhile: a steer would wait for one that isn't running.
+  stream.fire('record', { type: 'agent_end', messages: [] });
+  waiting.shift()();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.at(-1), { type: 'prompt', message: 'one\n\nAttached files:\n- /up/a.mov' });
+  assert.deepEqual(attached(), ['b.mov10.0 MB']);
+});
+
+test('leaving the screen while its files are saved still sends the message, steering a turn that runs', async (t) => {
+  let saved;
+  const { attach, submit, sent, view } = await filesOf(t, {
+    working: true,
+    machine: (entry) => studio([{ ...entry, state: 'idle' }]),
+    save: (x) => new Promise((resolve) => { saved = () => resolve(answer({ success: true, data: { path: `/up/${x.name}` } })); }),
+  });
+  await attach(doc('a.mov'));
+  const sending = submit('one');
+  await settle();
+  view.leave();
+  saved();
+  await sending;
+  // Nobody tells a page that left whether a turn runs: Pi decides.
+  assert.deepEqual(sent.at(-1), { type: 'prompt', streamingBehavior: 'steer', message: 'one\n\nAttached files:\n- /up/a.mov' });
+});
+
+test('a file removed while the message is on its way is not in it, and those left say they are being sent', async (t) => {
+  const waiting = [];
+  const { root, attach, submit, attached, sent } = await filesOf(t, {
+    save: (x) => new Promise((resolve) => { waiting.push(() => resolve(answer({ success: true, data: { path: `/up/${x.name}` } }))); }),
+  });
+  await attach(doc('a.pdf'), doc('b.pdf'), doc('c.pdf'));
+  const sending = submit('look');
+  await settle();
+  assert.deepEqual(attached(), ['a.pdfSending…', 'b.pdfSending…', 'c.pdfSending…']);
+  await buttonNamed(root, 'Remove a.pdf').click();
+  await buttonNamed(root, 'Remove b.pdf').click();
+  waiting.shift()();
+  await settle();
+  waiting.shift()();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.map((x) => x.name || x.message), ['a.pdf', 'c.pdf', 'look\n\nAttached files:\n- /up/c.pdf']);
+});
+
+test('a file removed while it was being saved does not stop the message when that fails', async (t) => {
+  let fail;
+  const { root, attach, submit, sent, error } = await filesOf(t, { save: () => new Promise((resolve) => { fail = () => resolve(refusal('the disk is full')); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('look');
+  await settle();
+  await buttonNamed(root, 'Remove a.pdf').click();
+  fail();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.at(-1), { type: 'prompt', message: 'look' });
+  assert.equal(error(), '');
+});
+
+test('a message refused after leaving waits for the next visit with the files it had saved', async (t) => {
+  let refuse;
+  const { root, view, attach, submit } = await filesOf(t, { message: () => new Promise((resolve) => { refuse = () => resolve(refusal('no')); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('look');
+  await settle();
+  view.leave();
+  refuse();
+  await sending;
+  await settle();
+  const visit = app.conversation('m', 's1');
+  const { value } = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
+  visit.leave();
+  assert.equal(value, 'look\n\nAttached files:\n- /up/1/a.pdf');
+});
+
+test('files already saved wait with the text when a send fails after leaving, without one removed', async (t) => {
+  let fail;
+  const { root, view, attach, submit } = await filesOf(t, {
+    save: (x) => (x.name === 'c.pdf' ? new Promise((resolve) => { fail = () => resolve(refusal('no')); }) : answer({ success: true, data: { path: `/up/${x.name}` } })),
+  });
+  await attach(doc('a.pdf'), doc('b.pdf'), doc('c.pdf'));
+  const sending = submit('look');
+  await settle();
+  await buttonNamed(root, 'Remove a.pdf').click();
+  view.leave();
+  assert.equal(app.state.unsent.size, 0, 'on its way');
+  fail();
+  await sending;
+  await settle();
+  assert.deepEqual(app.state.unsent.get('m\ns1'), ['look\n\nAttached files:\n- /up/b.pdf']);
+});
+
+test('files saved for a message that was refused wait with its text when the screen is left later', async (t) => {
+  const { root, view, attach, submit } = await filesOf(t, { message: () => refusal('no') });
+  await attach(doc('a.pdf'));
+  await submit('look');
+  view.leave();
+  const visit = app.conversation('m', 's1');
+  const { value } = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
+  visit.leave();
+  assert.equal(value, 'look\n\nAttached files:\n- /up/1/a.pdf');
+});
+
+test('a message left with nothing once its files are removed is not sent', async (t) => {
+  let saved;
+  const { root, attach, submit, sent } = await filesOf(t, { save: () => new Promise((resolve) => { saved = () => resolve(answer({ success: true, data: { path: '/up/a' } })); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('');
+  await settle();
+  await buttonNamed(root, 'Remove a.pdf').click();
+  saved();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.map((x) => x.type), ['save_file']);
+});
+
+test('attaching more while a send fails keeps the reason it failed', async (t) => {
+  let fail;
+  const { attach, submit, error } = await filesOf(t, { save: () => new Promise((resolve) => { fail = () => resolve(refusal('the disk is full')); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('look');
+  await settle();
+  let read;
+  globalThis.FileReader = class { readAsDataURL() { this.result = 'data:image/png;base64,AA=='; read = () => this.onload(); } };
+  await attach({ name: 'p.png', type: 'image/png', size: 8 });
+  fail();
+  await sending;
+  await settle();
+  read();
+  await settle();
+  assert.equal(error(), 'the disk is full');
+});
+
+test('the files of a send that failed and those added meanwhile are not sent together past 15 MB', async (t) => {
+  let fail;
+  const { attach, submit, attached, error, sent } = await filesOf(t, { save: () => new Promise((resolve) => { fail = () => resolve(refusal('no')); }) });
+  await attach(doc('a.mov', 10 * MB));
+  const sending = submit('one');
+  await settle();
+  await attach(doc('b.mov', 10 * MB));
+  fail();
+  await sending;
+  await settle();
+  sent.length = 0;
+  await submit();
+  assert.deepEqual(sent, []);
+  assert.match(error(), /b\.mov.*15 MB/);
+  assert.equal(attached().length, 2);
+});
+
+test('a machine whose server is too old to take files says to update it', async (t) => {
+  const { attach, submit, attached, error, field } = await filesOf(t, { save: () => answer({ type: 'response', success: false, error: 'Unknown command: save_file' }) });
+  await attach(doc('a.pdf'));
+  await submit('look');
+  assert.match(error(), /Update .*server/);
+  assert.doesNotMatch(error(), /Unknown command/);
+  assert.deepEqual([field.value, attached()], ['look', ['a.pdf8 B']]);
+});
+
+test('a sent message shows its text and the names of its files, each with its whole path', async (t) => {
+  const env = await filesOf(t);
+  const { root, stream } = env;
+  const note = '[Image: original 4000x3000, displayed at 2000x1500. Multiply coordinates by 2.00 to map to original image.]';
+  const block = 'Attached files:\n- /up/s1/a b.pdf\n- C:\\up\\s1\\c.txt\n- src/main.rs';
+  const shown = async (content) => {
+    stream.fire('snapshot', { messages: [{ role: 'user', content }], state: { isStreaming: false }, questions: [] });
+    await settle();
+    const prompt = classed(root, 'prompt-body')[0];
+    return [prompt.children[0].textContent, classed(prompt, 'sent-file').map(textOf)];
+  };
+  const names = ['a b.pdf', 'c.txt', 'main.rs'];
+  assert.deepEqual(await shown(`look\n\n${block}`), ['look', names]);
+  assert.deepEqual(await shown(block), ['', names]);
+  assert.deepEqual(await shown([{ type: 'text', text: `look\n\n${block}\n${note}` }, pic()]), ['look', names]);
+  // Only a block of its own, at the end, is one.
+  for (const text of ['look\nAttached files:\n- a', 'Attached files:\n- a\n\nand then', 'Attached files:', `look\n${note}`]) {
+    assert.deepEqual(await shown(text), [text, []]);
+  }
+  await shown(block);
+  const second = classed(root, 'sent-file')[1];
+  assert.equal(second.getAttribute('title'), 'C:\\up\\s1\\c.txt');
+  await second.click();
+  assert.match(textOf(sheetBodyOf(env)), /C:\\up\\s1\\c\.txt/);
+});
+
+test('a queued message of files alone is listed by their names', async (t) => {
+  const { rows } = await queuedOf(t, { steering: ['Attached files:\n- /up/a.pdf\n- /up/b.pdf'] });
+  assert.deepEqual(rows(), ['a.pdf, b.pdfEdit']);
 });

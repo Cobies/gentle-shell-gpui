@@ -48,6 +48,13 @@ function firstLine(text, max = 120) {
   return clip(String(text || '').trim().split('\n')[0] || '', max);
 }
 
+// A file's size as the desktop's cards show it: "12 B", "2.0 KB", "3.0 MB".
+function sizeText(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = (bytes / 1024).toFixed(1);
+  return kb < 1024 ? `${kb} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function plural(n, one, many = `${one}s`) {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
@@ -130,6 +137,7 @@ export const state = {
   tried: false, // a connection attempt finished, either way
   openShown: true, // the Inbox's Open group can be folded
   filter: null, // the machine the session views show, or all
+  unsent: new Map(), // `${machine}\n${session}` -> texts not sent when its screen was left
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
 };
 
@@ -473,13 +481,6 @@ function searchable({ search, noun, headline, every, groups }) {
 const IMAGE_SIDE = 1600;
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 async function readImage(file) {
-  if (!IMAGE_TYPES.has(file.type)) throw new Error(`${file.name || 'That file'} isn't a PNG, JPEG, WebP or GIF image.`);
-  const dataUrl = (blob) => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Couldn’t read the image.'));
-    reader.readAsDataURL(blob);
-  });
   let blob = file;
   let type = file.type;
   try {
@@ -497,8 +498,57 @@ async function readImage(file) {
   } catch {
     // A format the browser can't draw (an animated GIF): sent as it is.
   }
-  const url = await dataUrl(blob);
+  const url = await dataUrl(blob, 'Couldn’t read the image.');
   return { type: 'image', mimeType: type, data: url.slice(url.indexOf(',') + 1), url };
+}
+
+// `blob` as a data URL, or an error saying `problem`.
+function dataUrl(blob, problem) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error(problem));
+    reader.readAsDataURL(blob);
+  });
+}
+
+// The most the files of one message add up to, in bytes; images don't count.
+const FILES_LIMIT = 15 * 1024 * 1024;
+const tooMuch = (files) => files.reduce((sum, { size }) => sum + size, 0) > FILES_LIMIT;
+
+// A message's block naming its files by path, one per line, as the desktop
+// writes and reads it (`gentle_core::attachments`).
+const FILES_HEADER = 'Attached files:';
+
+// `text` with `paths` in its block, after those it names already.
+function withFiles(text, paths) {
+  const before = splitFiles(text);
+  const block = [FILES_HEADER, ...[...before.files, ...paths].map((path) => `- ${path}`)].join('\n');
+  return before.text ? `${before.text}\n\n${block}` : block;
+}
+
+// What Pi writes after the text of a message for each image it resized.
+const IMAGE_NOTE = /^\[Image: original [1-9]\d*x[1-9]\d*, displayed at [1-9]\d*x[1-9]\d*\. Multiply coordinates by \d+\.\d{2} to map to original image\.\]$/;
+
+// A message's text without its files' block, and the paths the block names.
+// Only a block of its own at the end is one, but for the notes of its `images`.
+function splitFiles(text, images = 0) {
+  let lines = String(text).trimEnd().split('\n').map((line) => line.replace(/\r$/, ''));
+  for (let left = images; left > 0 && IMAGE_NOTE.test(lines.at(-1)); left--) {
+    lines = lines.slice(0, -1).join('\n').trimEnd().split('\n');
+  }
+  let at = lines.length;
+  while (at > 0 && lines[at - 1].startsWith('- ') && lines[at - 1].length > 2) at--;
+  if (at === lines.length || lines[at - 1] !== FILES_HEADER || (at > 1 && lines[at - 2])) return { text, files: [] };
+  return { text: lines.slice(0, Math.max(at - 2, 0)).join('\n').trimEnd(), files: lines.slice(at).map((line) => line.slice(2)) };
+}
+
+// Several messages' texts as one, a blank line apart, their files in one block.
+function joined(texts) {
+  const parts = texts.filter((text) => text.trim()).map((text) => splitFiles(text));
+  const text = parts.map((part) => part.text).filter(Boolean).join('\n\n');
+  const files = parts.flatMap((part) => part.files);
+  return files.length ? withFiles(text, files) : text;
 }
 
 // Whether a subagent or a background process is still going.
@@ -1994,6 +2044,13 @@ function imageStrip(images, fetchImage, held = false) {
   }));
 }
 
+// The names of the files a message was sent with; a tap shows one's whole path.
+function sentFiles(paths) {
+  return paths.length ? h('ul', { class: 'sent-files', 'aria-label': ui('sent_files') }, paths.map((path) => h('li', {},
+    h('button', { class: 'sent-file', type: 'button', title: path, onclick: () => openSheet(basename(path), h('p', { class: 'file-path' }, path)) },
+      icon('file'), h('span', {}, basename(path)))))) : null;
+}
+
 // How the desktop shows an extension's message (`customType`, `details`):
 // its title, a badge with its tone, and whether its text is markdown, read
 // from the top, or read from the end (a job's output).
@@ -2091,8 +2148,10 @@ export function todoProgress(tasks) {
 // `ctx.surfaceCtx(snap)` what a surface sends the reader's edits with.
 export function renderItem(item, expanded = new Set(), ctx = {}) {
   switch (item.kind) {
-    case 'user':
-      return h('div', { class: 'prompt' }, h('div', { class: 'prompt-body' }, h('span', {}, item.text), imageStrip(item.images, ctx.fetchImage, item.held)));
+    case 'user': {
+      const { text, files } = splitFiles(item.text, item.images?.length);
+      return h('div', { class: 'prompt' }, h('div', { class: 'prompt-body' }, h('span', {}, text), sentFiles(files), imageStrip(item.images, ctx.fetchImage, item.held)));
+    }
     case 'assistant': {
       // Thoughts and text in the order they were written, the text between two
       // thoughts as one.
@@ -2361,6 +2420,11 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
       noteTool(item);
     }
     c.working = streaming;
+    // The host says how many wait, not which: none left is all it can tell.
+    if (snap?.state?.pendingMessageCount === 0) {
+      c.queue = [];
+      c.queuedPhotos = false;
+    }
     const entry = session();
     c.startedAt = c.working ? (entry?.state === 'working' && validTime(entry.since) && entry.since) || Date.now() : null;
     c.model = snap?.state?.model?.id || null;
@@ -2517,7 +2581,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         }
         break;
       case 'queue_update':
-        c.queue = [...(r.steering || []), ...(r.followUp || [])].map(String);
+        c.queue = queueOf(r);
+        if (!c.queue.length) c.queuedPhotos = false;
         break;
       case 'auto_retry_start':
         push({ kind: 'notice', tone: 'warn', text: `Retrying (${r.attempt || 0}/${r.maxAttempts || 0}): ${r.errorMessage || 'provider error'}` });
@@ -2539,6 +2604,24 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   return { c, loadSnapshot, applyRecord, answered, prepend };
 }
 
+// The messages waiting behind a turn, as Pi's `queue_update` and `clear_queue`
+// list them, in delivery order; `type` is the command that queues each again.
+const queueOf = (r) => [['steer', r?.steering], ['follow_up', r?.followUp]]
+  .flatMap(([type, texts]) => (Array.isArray(texts) ? texts : []).map((text) => ({ type, text: String(text) })));
+
+// Where message `at` of the queue `shown` is in what `clear_queue` `returned`,
+// or -1 once delivered. The desktop's rule (gentle-core, message_queue.rs): Pi
+// delivers from the front of each queue and adds at its end, so what returns is
+// the shown one less its first ones; an equal text left behind isn't taken for it.
+function findQueued(returned, shown, at) {
+  const same = (list) => list.map((_, i) => i).filter((i) => list[i].type === shown[at].type);
+  const was = same(shown);
+  const now = same(returned);
+  let gone = 0;
+  while (!was.slice(gone).every((i, n) => returned[now[n]]?.text === shown[i].text)) gone += 1;
+  return now[was.indexOf(at) - gone] ?? -1;
+}
+
 export function conversation(machineId, sessionId, { backHref = '#/', backLabel = 'Back to Inbox', closeHref = backHref } = {}) {
   const mount = screen;
   let left = false;
@@ -2556,6 +2639,10 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     refusals: 0, // the host refused the stream this many times in a row
     gone: false, // and lists no such session
     asked: null, // the questions as last drawn
+    queueDrawn: null, // and the queue
+    editing: false, // an edit took the queue out and is putting the rest back
+    stopping: false, // Stop or Send now is on its way
+    queuedPhotos: false, // a photo sent from here may be in the queue
     stick: true, // the transcript follows its end until the reader scrolls up
   });
   const expanded = new Set(); // the tool calls and thoughts the reader opened, by id
@@ -2565,6 +2652,8 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   // the session has no extension that answers).
   const bar = { model: null, thinking: null, levels: null, percent: null, stats: null, agents: null, jobs: null, changes: null, profiles: null, profile: null };
   const images = []; // {type, mimeType, data, url} waiting to be sent
+  const files = []; // {name, size, blob, path} waiting too; `path` once the session's machine has it
+  let sending = []; // those of them on their way
   const rctx = {
     get surfaces() { return c.surfaces; },
     reveal,
@@ -2598,7 +2687,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   const stripNow = h('span', { class: 'now' });
   const strip = h('div', { class: 'strip', hidden: true }, stripIcon, stripLabel, elapsedText, stripNow);
   const stopError = h('p', { class: 'err', role: 'alert' });
-  const queued = h('ul', { class: 'queued', 'aria-label': 'Queued messages' });
+  const queued = h('section', { class: 'queued', 'aria-label': ui('queue_label') });
   const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: () => {
     grow();
     drawAct();
@@ -2608,12 +2697,12 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       send();
     }
   } });
-  const picker = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true, onchange: (e) => {
-    addImages([...e.target.files]);
+  const picker = h('input', { type: 'file', multiple: true, hidden: true, onchange: (e) => {
+    attach([...e.target.files]);
     e.target.value = '';
   } });
-  const attachButton = h('button', { class: 'attach', type: 'button', 'aria-label': 'Attach images', onclick: () => picker.click() }, icon('clip'));
-  const thumbs = h('ul', { class: 'thumbs', 'aria-label': 'Images to send' });
+  const attachButton = h('button', { class: 'attach', type: 'button', 'aria-label': ui('attach_files'), onclick: () => picker.click() }, icon('clip'));
+  const thumbs = h('ul', { class: 'thumbs', 'aria-label': ui('attachments') });
   const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': ui('bar_label'), onscroll: edge });
   const more = h('span', { class: 'more', 'aria-hidden': 'true' });
   const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: showTodo });
@@ -2621,7 +2710,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   const act = h('button', { class: 'act', type: 'submit', 'aria-label': 'Send', onclick: (e) => {
     if (act.dataset.mode === 'stop') {
       e.preventDefault();
-      stop();
+      return stop();
     }
   } }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
@@ -3082,7 +3171,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       c.asked = asked;
       refill(asks, [...c.questions.values()].map(askCard));
     }
-    refill(queued, c.queue.map((text) => h('li', {}, `Queued · ${firstLine(text, 120)}`)));
+    drawQueue(working && !off);
     drawTodo();
     drawBar();
 
@@ -3095,10 +3184,33 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     follow();
   }
 
+  // Redrawn only when it changes: a tap isn't lost while records stream in.
+  function drawQueue(live) {
+    const can = live && !c.stopping && !c.editing && !c.sending;
+    const drawn = JSON.stringify([c.queue, can, c.queuedPhotos]);
+    if (drawn === c.queueDrawn) return;
+    c.queueDrawn = drawn;
+    const shown = c.queue; // what a tap edits, though records move the queue before the next draw
+    const n = shown.length;
+    refill(queued, n ? [
+      h('div', { class: 'qhead' }, h('span', {}, ui('queue_count', { n })),
+        can ? h('button', { class: 'ghost', type: 'button', 'data-key': 'queue-send', onclick: () => stop(true) }, icon('up'), ui('queue_send_now')) : null),
+      can && c.queuedPhotos ? h('p', { class: 'hint' }, ui('queue_photos')) : null,
+      h('ul', {}, shown.map(({ text }, at) => {
+        const sent = splitFiles(text);
+        const says = firstLine(sent.text || sent.files.map(basename).join(', '), 120);
+        const line = h('span', { class: 'qt' }, says);
+        return h('li', {}, can
+          ? h('button', { type: 'button', 'data-key': `queue-${at}`, 'aria-label': ui('queue_edit_label', { text: says }), onclick: () => editQueued(shown, at) }, line, h('span', { class: 'qe' }, ui('queue_edit')))
+          : line);
+      })),
+    ] : []);
+  }
+
   function drawAct() {
     const { machine } = meta();
     const blocked = Boolean(c.ended) || c.gone || machine?.status === 'unreachable';
-    const empty = !input.value.trim() && !images.length;
+    const empty = !input.value.trim() && !images.length && !files.length;
     const working = isWorking() && !blocked;
     // Approve and Deny are the screen's one primary while a question waits.
     const waits = [...c.questions.values()].some((q) => !q.done);
@@ -3107,12 +3219,13 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       act.dataset.mode = mode;
       act.replaceChildren(...(mode === 'stop' ? [icon('stop', 'fill')] : [icon('up')]));
     }
-    act.disabled = mode === 'send' && (blocked || c.sending || c.switching || c.replaced);
+    act.disabled = mode === 'send' ? blocked || c.sending || c.switching || Boolean(c.replaced) || c.editing || c.stopping : c.stopping || c.editing;
     act.classList.toggle('idle', mode === 'send' && empty);
     act.setAttribute('aria-label', mode === 'stop' ? 'Stop the agent' : working ? 'Send to the running agent' : 'Send');
   }
 
   function tick() {
+    takeUnsent();
     elapsedText.textContent = isWorking() && c.startedAt ? elapsed(Date.now() - c.startedAt) : '';
   }
 
@@ -3184,39 +3297,180 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   async function send() {
     const text = input.value.trim();
-    if ((!text && !images.length) || c.sending || c.switching || c.replaced || input.disabled) return;
+    const attached = images.length > 0 || files.length > 0;
+    if ((!text && !attached) || c.sending || c.switching || c.replaced || c.editing || c.stopping || input.disabled) return;
     // Alone, as on the desktop; with anything more it is a message.
-    if (!images.length && text === '/resume') return showResume();
-    if (!images.length && text === '/reload') return reload();
-    const steer = isWorking();
+    if (!attached && text === '/resume') return showResume();
+    if (!attached && text === '/reload') return reload();
+    // Those of a send that failed and those added meanwhile.
+    if (tooMuch(files)) {
+      sendError.textContent = ui('files_limit', { name: files.at(-1).name });
+      return;
+    }
     c.sending = true;
+    c.sendingText = text;
     sendError.textContent = '';
     drawChrome();
     const sent = images.slice();
-    const cmd = { type: steer ? 'steer' : 'prompt', message: text };
-    if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
+    sending = files.slice();
+    drawThumbs();
     try {
-      await command(cmd);
+      for (const file of sending) {
+        if (!files.includes(file)) continue;
+        try {
+          file.path ??= await saveFile(file);
+        } catch (error) {
+          if (files.includes(file)) throw error; // removed meanwhile, it isn't missed
+        }
+      }
+      sending = sending.filter((file) => files.includes(file)); // one may have been removed meanwhile
+      if (text || sent.length || sending.length) {
+        // Asked once they are saved: the turn may have ended, or begun, while
+        // they were.
+        const steer = !left && isWorking();
+        const cmd = { type: steer ? 'steer' : 'prompt', message: sending.length ? withFiles(text, sending.map(({ path }) => path)) : text };
+        // Nobody tells a page that left whether a turn runs: Pi decides.
+        if (left) cmd.streamingBehavior = 'steer';
+        if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
+        await command(cmd);
+        if (steer && sent.length) c.queuedPhotos = true;
+      }
       if (input.value.trim() === text) input.value = '';
       images.splice(0, images.length, ...images.filter((x) => !sent.includes(x)));
-      drawThumbs();
+      files.splice(0, files.length, ...files.filter((x) => !sending.includes(x)));
       grow();
     } catch (error) {
       sendError.textContent = error.message;
+      if (left) keepUnsent(text, sending.filter((file) => files.includes(file)));
     }
+    sending = [];
+    drawThumbs();
     c.sending = false;
+    c.sendingText = null;
     drawChrome();
   }
 
-  async function stop() {
-    act.disabled = true;
-    stopError.textContent = '';
+  // Keep `file` on the session's machine for its agent: its path there.
+  async function saveFile({ name, size, blob }) {
+    const url = size ? await dataUrl(blob, ui('file_unreadable', { name })) : ''; // an empty one has no data to cut out
     try {
-      await request('api/command', { machine: machineId, session: sessionId, command: { type: 'abort' } });
+      return (await command({ type: 'save_file', name, data: url.slice(url.indexOf(',') + 1) })).data.path;
     } catch (error) {
-      stopError.textContent = `Couldn't stop it: ${error.message}`;
+      // A server from before it hands the command to the agent.
+      if (/^unknown command\b/i.test(error.message)) throw new Error(ui('files_unsupported', { machine: meta().machine?.name || ui('its_machine') }));
+      throw error;
     }
+  }
+
+  // Put `texts` in the composer ahead of the draft, a blank line apart. With
+  // the screen left, they wait for the session's next one.
+  function putAhead(texts) {
+    if (left) {
+      const id = key(machineId, sessionId);
+      if (texts.length) state.unsent.set(id, [...(state.unsent.get(id) || []), ...texts]);
+      return;
+    }
+    input.value = joined([...texts, input.value]);
+    grow();
+  }
+
+  // Keep `text` for the session's next screen, with those of its `attached`
+  // files its machine has already.
+  function keepUnsent(text, attached) {
+    const paths = attached.filter(({ path }) => path).map(({ path }) => path);
+    if (text.trim() || paths.length) putAhead([paths.length ? withFiles(text, paths) : text]);
+  }
+
+  // What this session's last screen was left with, unsent. It may still arrive
+  // while this one is open: Pi refuses a text after the other was left.
+  function takeUnsent() {
+    const id = key(machineId, sessionId);
+    const texts = state.unsent.get(id);
+    if (left || !texts || c.sending) return; // the text on its way is still in the composer
+    state.unsent.delete(id);
+    putAhead(texts);
     drawAct();
+  }
+
+  // Take every queued message out: Pi can't take one, and gives texts only.
+  const clearQueue = async () => queueOf((await command({ type: 'clear_queue' }))?.data);
+
+  // Queue `messages` again in their order; the texts refused are returned.
+  async function requeue(messages) {
+    const refused = [];
+    for (const { type, text } of messages) {
+      try {
+        await command({ type, message: text });
+      } catch (error) {
+        refused.push(text);
+        stopError.textContent = error.message;
+      }
+    }
+    return refused;
+  }
+
+  // Edit message `at` of the queue `shown` without stopping the turn, as the desktop
+  // does: it goes to the composer and the others are queued again. Once the
+  // turn is over nothing is sent unasked, so they all wait in the composer.
+  async function editQueued(shown, at) {
+    if (c.editing || c.stopping || c.sending || c.switching || c.replaced) return;
+    const before = c.queue;
+    c.editing = true;
+    c.queue = [];
+    stopError.textContent = '';
+    drawChrome();
+    try {
+      const returned = await clearQueue();
+      const found = findQueued(returned, shown, at);
+      const others = returned.filter((_, i) => i !== found);
+      if (left) {
+        putAhead(await requeue(returned)); // no composer left to edit it in
+        return;
+      }
+      if (found < 0) stopError.textContent = ui('queue_gone');
+      const edited = found < 0 ? [] : [returned[found].text];
+      if (isWorking()) {
+        putAhead(edited);
+        putAhead(await requeue(others));
+      } else putAhead([...edited, ...others.map(({ text }) => text)]);
+      if (edited.length) input.focus();
+    } catch (error) {
+      if (!c.queue.length && isWorking()) c.queue = before;
+      stopError.textContent = error.message;
+    }
+    c.editing = false;
+    drawChrome();
+  }
+
+  // Stop the turn. What was queued for it comes out first, or Pi would go on
+  // with it, and waits in the composer; `sendQueued` (Send now) sends it as a
+  // new prompt instead, once the turn has stopped.
+  async function stop(sendQueued = false) {
+    if (c.stopping || c.editing || c.sending) return;
+    c.stopping = true;
+    stopError.textContent = '';
+    drawChrome();
+    // A queue that can't be taken out stays: Pi goes on with it, nothing is lost.
+    const messages = await clearQueue().catch((error) => {
+      if (sendQueued) stopError.textContent = error.message;
+      return [];
+    });
+    const texts = messages.map(({ text }) => text);
+    let kept = texts;
+    let stopped = false;
+    try {
+      await command({ type: 'abort' });
+      stopped = true;
+      if (sendQueued && texts.length) {
+        await command({ type: 'prompt', message: joined(texts) });
+        kept = [];
+      }
+    } catch (error) {
+      stopError.textContent = stopped ? error.message : `Couldn't stop it: ${error.message}`;
+    }
+    putAhead(left && kept.length ? await requeue(messages) : kept);
+    c.stopping = false;
+    drawChrome();
   }
 
   // Clear the composer of the command it ran, unless it was edited since.
@@ -3234,6 +3488,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       return;
     }
     c.sending = true;
+    c.sendingText = '/reload';
     c.reloading = true;
     drawChrome();
     try {
@@ -3244,6 +3499,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       sendError.textContent = ui('reload_failed', { error: error.message });
     }
     c.sending = false;
+    c.sendingText = null;
     c.reloading = false;
     drawChrome();
   }
@@ -3374,37 +3630,52 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     ]);
   }
 
-  // -- images
+  // -- images and files
 
-  async function addImages(files) {
+  // An image travels in the message; any other file is saved on Send.
+  async function attach(picked) {
     sendError.textContent = '';
-    for (const file of files) {
+    const problems = [];
+    for (const blob of picked) {
+      if (!IMAGE_TYPES.has(blob.type)) {
+        const file = { name: blob.name || 'file', size: blob.size, blob };
+        if (tooMuch([...files.filter((x) => !sending.includes(x)), file])) problems.push(ui('files_limit', { name: file.name }));
+        else files.push(file);
+        continue;
+      }
       try {
-        images.push(await readImage(file));
+        images.push(await readImage(blob));
       } catch (error) {
-        sendError.textContent = error.message;
+        problems.push(error.message);
       }
     }
+    if (problems.length) sendError.textContent = problems.join(' ');
     drawThumbs();
   }
 
   function paste(e) {
-    const files = [...(e.clipboardData?.items || [])].filter((x) => x.kind === 'file' && x.type.startsWith('image/')).map((x) => x.getAsFile()).filter(Boolean);
-    if (!files.length) return;
+    const pasted = [...(e.clipboardData?.items || [])].filter((x) => x.kind === 'file').map((x) => x.getAsFile()).filter(Boolean);
+    if (!pasted.length) return;
     // Text copied with an image (a page, a sheet) still pastes as text.
     if (!e.clipboardData.getData('text/plain')) e.preventDefault();
-    addImages(files);
+    attach(pasted);
   }
 
   function drawThumbs() {
-    refill(thumbs, images.map((img, i) => h('li', {},
+    refill(thumbs, [...images.map((img, i) => h('li', {},
       h('img', { src: img.url, alt: `Image ${i + 1}` }),
       h('button', { class: 'x', type: 'button', 'aria-label': `Remove image ${i + 1}`, onclick: () => {
         images.splice(i, 1);
         drawThumbs();
-      } }, icon('x')))));
-    thumbs.hidden = !images.length;
-    // A photo is something to send: Send, not Stop, while the agent works.
+      } }, icon('x')))), ...files.map((file) => h('li', { class: 'doc' },
+      icon('file'),
+      h('span', { class: 'dn' }, h('b', { title: file.name }, file.name), h('span', {}, sending.includes(file) ? ui('file_sending') : sizeText(file.size))),
+      h('button', { class: 'x', type: 'button', 'aria-label': ui('file_remove', { name: file.name }), onclick: () => {
+        files.splice(files.indexOf(file), 1);
+        drawThumbs();
+      } }, icon('x'))))]);
+    thumbs.hidden = !images.length && !files.length;
+    // A photo or a file is something to send: Send, not Stop, while the agent works.
     drawAct();
   }
 
@@ -3839,6 +4110,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   drawChrome();
   drawThumbs();
+  takeUnsent();
   const stopTick = every(1000, tick);
   // While the agent works, its subagents and processes change on their own.
   const stopPoll = every(20000, () => {
@@ -3853,6 +4125,8 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     streamDown: () => !c.linked,
     leave() {
       left = true;
+      // Not the text on its way: it comes back only if it is refused.
+      keepUnsent(input.value.trim() === c.sendingText ? '' : input.value, files.filter((file) => !sending.includes(file)));
       live.close();
       stopTick();
       stopPoll();
