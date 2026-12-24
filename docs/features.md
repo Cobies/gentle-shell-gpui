@@ -245,6 +245,8 @@ Gentle Shell's rose and pixel wordmark, written in like the terminal intro. It f
 
 ### Conversation — Streaming answers and live tool cards
 
+While the agent works, its steps and the short notes it writes between them show as one line whose title changes as the work moves on (its own words, or the tool at work: "Reading view.rs"), with the turn's time. Once done the line sums them up ("Read 2 files · Ran 1 command"), over the answer. Click it, at any moment, to see every step and note. Failed steps, pictures, panels and long answers always stay in view.
+
 Streaming Markdown, collapsible thinking, and tool cards (`Edit path +12 −3`, `Bash …`) with live output. ` ```mermaid ` blocks in an answer are drawn as diagrams (with the same on-demand diagram renderer as the file preview; until it is installed, the block shows as code with an Install button under it). A subagent run's line opens the Agents panel on that helper. Helper answers (`gentle-agents.result`) appear as Markdown cards titled with the agent and its status; background job notices show their label, exit code and output tail; Gentle Shell's review preflight, exploration budget and verification reminders get named cards.
 
 <details>
@@ -281,7 +283,7 @@ On **Configuration → Appearance → Workspace** these choices, the task list's
 
 Click the context percentage to compact now or turn auto-compaction on or off. For reasoning models, the effort chip (the level's icon and name) opens a slider in Gentle Shell's rose gradient with one stop per level the model accepts (`get_available_thinking_levels`: off … high, and xhigh / max where supported): click, drag or pick a label; the card says what the level costs, and the icon follows the level (moon, feather, leaf, lightbulb, atom, bolt, flame; never a brain, which is Engram's). Every level plays its own surge over the window, and each one builds on the level below until max: minimal and low send a pixel comet along a quarter and half of the window's edge; medium runs the whole lap and the edge flares; high adds energy spiralling into a glowing core while the window trembles; xhigh trembles harder and hatches the core with a flash, a shockwave and a shower of sparks; max (about 4 seconds) goes all the way: one last jolt and Gentle Shell's pixel rose bursts out with a rebound. Off plays nothing. Shows model, effort, plan usage (a chip after the effort picker), context %, cost, the ODD phase (`✿ exploring…`), extension statuses, queued messages and running jobs.
 
-Under the slider, **Thinking in the chat** shows or hides the model's thinking in every tab, live and finished (while it thinks, the answer shows Working… instead); it only changes what you see, never the effort the model gets. Saved in the app's `settings.json` (`hideThinking`).
+Under the slider, **Thinking in the chat** shows or hides the model's thinking in every tab, live and finished (what it thought between steps is inside their line, a click away); it only changes what you see, never the effort the model gets. Saved in the app's `settings.json` (`hideThinking`).
 
 </details>
 
