@@ -200,6 +200,8 @@ pub(super) struct ModelInfo {
     pub(super) name: String,
     pub(super) context_window: u64,
     pub(super) reasoning: bool,
+    /// The efforts it takes (`reasoning` and `thinkingLevelMap`).
+    pub(super) thinking_levels: Vec<&'static str>,
     /// `input` lists `"image"` (assumed when Pi does not say).
     pub(super) images: bool,
     /// `$input/$output` per million tokens; `None` without a price.
@@ -218,6 +220,7 @@ impl ModelInfo {
             name: value["name"].as_str().unwrap_or(id).to_string(),
             context_window: value["contextWindow"].as_u64().unwrap_or(0),
             reasoning: value["reasoning"].as_bool().unwrap_or(false),
+            thinking_levels: gentle_core::profiles::thinking_levels(value),
             images: value["input"]
                 .as_array()
                 .is_none_or(|input| input.iter().any(|kind| kind == "image")),

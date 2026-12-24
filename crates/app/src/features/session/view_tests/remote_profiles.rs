@@ -324,18 +324,7 @@ fn handled(id: &str) -> Value {
 /// Open Profiles on `session`, as the workspace does for the shown tab.
 fn profiles(session: &Entity<SessionView>, cx: &mut VisualTestContext) -> Entity<ProfilesView> {
     let models = session.read_with(cx, |session, _| {
-        session
-            .model_choices()
-            .into_iter()
-            .map(
-                |(provider, id, name, reasoning)| crate::features::profiles::ModelChoice {
-                    provider,
-                    id,
-                    name,
-                    reasoning,
-                },
-            )
-            .collect()
+        crate::features::profiles::session_models(session)
     });
     let session = session.clone();
     let view = cx.update(|window, cx| {
@@ -357,8 +346,11 @@ fn a_remote_tab_reads_its_machines_profiles_over_the_relay(cx: &mut TestAppConte
         assert_eq!(view.config_support(), ConfigSupport::Rpc);
         assert!(view.profile_apply_supported());
         assert_eq!(
-            view.model_choices(),
-            [("zai".into(), "glm-5.3".into(), "GLM 5.3".into(), true)]
+            view.model_choices()
+                .iter()
+                .map(|m| (m.route_id(), m.name.as_str()))
+                .collect::<Vec<_>>(),
+            [("zai/glm-5.3".to_string(), "GLM 5.3")]
         );
     });
 
@@ -761,4 +753,199 @@ fn export_on_a_remote_tab_opens_in_the_home_folder(cx: &mut TestAppContext) {
     screen.read_with(cx, |screen, _| {
         assert_eq!(screen.export_folder(), dirs::home_dir());
     });
+}
+
+const OPUS: &str = "anthropic/claude-opus-5-5";
+const HAIKU: &str = "anthropic/claude-haiku-5-5";
+/// A model reported with no map of its levels.
+const GLM: &str = "zai/glm-5.3";
+const PLAIN: &str = "local/plain";
+/// A model the agent doesn't offer.
+const UNKNOWN: &str = "elsewhere/any";
+const UP_TO_HIGH: [&str; 5] = ["off", "minimal", "low", "medium", "high"];
+
+/// Profiles on the profile "openai" with `routes`, over a `studio` whose
+/// agent says which efforts its models take; `edit` it, press Save, and
+/// answer the routes it saves.
+fn saved_routes(
+    routes: Value,
+    cx: &mut TestAppContext,
+    edit: impl FnOnce(&mut ProfilesView, &mut gpui_kit::Context<ProfilesView>),
+) -> Value {
+    let models = json!([
+        glm(),
+        {"provider": "anthropic", "id": "claude-opus-5-5", "reasoning": true,
+            "thinkingLevelMap": {"off": null, "xhigh": "xhigh", "max": "max"}},
+        {"provider": "anthropic", "id": "claude-haiku-5-5", "reasoning": true,
+            "thinkingLevelMap": {"minimal": null, "max": null}},
+        {"provider": "local", "id": "plain", "reasoning": false},
+    ]);
+    let studio = move |message: &Value| {
+        if message["type"] != "desktop" {
+            return studio_full(true, false, &models, &json!([]), message);
+        }
+        on_desktop(message, &|document| {
+            let params = &document["params"];
+            Some(Ok(match document["method"].as_str()? {
+                "capabilities" => json!({
+                    "schema": SCHEMA, "command": PROMPT_COMMAND, "widget": WIDGET_KEY,
+                    "methods": ["capabilities", "get_snapshot", "get_config", "set_config",
+                        "list_agent_definitions"],
+                    "events": ["config_changed"],
+                }),
+                "get_snapshot" => json!({"schema": SCHEMA, "sequence": 1, "state": {}}),
+                // The two review roles are always listed.
+                "list_agent_definitions" => json!({
+                    "agents": [], "truncated": false,
+                    "problems": {"invalid": 0, "notices": 0},
+                    "subagentDefaults": {"model": null, "thinking": null, "mode": "task"},
+                    "defaultOrchestrator": {"status": "unset"},
+                }),
+                "get_config" if params["store"] == "profiles" => json!({
+                    "store": "profiles", "scope": "global", "readOnly": false, "status": "ok",
+                    "revision": "r1",
+                    "value": {"kind": "gentle-pi.agent_model_profiles", "version": 1,
+                        "active": "openai", "profiles": {"openai": routes}},
+                    "layers": [{"source": "global", "status": "ok"}],
+                    "writeTargets": [{"target": "global", "status": "ok", "writeRevision": "w1"}],
+                }),
+                "get_config" => missing_store(params["store"].as_str()?),
+                _ => return None,
+            }))
+        })
+    };
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    played.play(&view, cx, &studio, connected(&view));
+    let screen = profiles(&view, cx);
+    played.play(&view, cx, &studio, listing(&screen));
+    screen.update(cx, |screen, cx| {
+        edit(screen, cx);
+        screen.press_save(cx);
+    });
+    let written = |played: &Played| {
+        desktop_requests(played)
+            .into_iter()
+            .find(|document| document["method"] == "set_config")
+    };
+    played.play(&view, cx, &studio, |played, _| written(played).is_some());
+    written(&played).unwrap()["params"]["data"]["profiles"]["openai"].clone()
+}
+
+/// The orchestrator on Opus, one review role on Haiku and the other on a
+/// model nobody knows, with no effort set.
+fn mixed_routes() -> Value {
+    json!({
+        "orchestrator": {"model": OPUS},
+        "review-refuter": {"model": HAIKU},
+        "review-validator": {"model": UNKNOWN},
+    })
+}
+
+/// All agents at an effort only some of their models take: each saves the
+/// nearest one its model takes.
+#[gpui::test]
+fn all_agents_at_max_saves_what_each_model_takes(cx: &mut TestAppContext) {
+    let saved = saved_routes(mixed_routes(), cx, |screen, cx| {
+        screen.edit_effort("max", cx);
+    });
+    assert_eq!(
+        saved,
+        json!({
+            "orchestrator": {"model": OPUS, "thinking": "max"},
+            "review-refuter": {"model": HAIKU, "thinking": "high"},
+            "review-validator": {"model": UNKNOWN, "thinking": "max"},
+        })
+    );
+}
+
+/// Each row offers what its model takes, an unknown model every effort, and
+/// All agents what any of them takes: a pick is saved as it was offered.
+#[gpui::test]
+fn the_efforts_offered_are_the_ones_the_model_takes(cx: &mut TestAppContext) {
+    let every = gentle_core::profiles::THINKING_LEVELS;
+    let saved = saved_routes(mixed_routes(), cx, |screen, cx| {
+        assert_eq!(screen.offered_efforts(Some("orchestrator")), every[1..]);
+        assert_eq!(
+            screen.offered_efforts(Some("review-refuter")),
+            ["off", "low", "medium", "high"]
+        );
+        assert_eq!(screen.offered_efforts(Some("review-validator")), every);
+        assert_eq!(screen.offered_efforts(None), every);
+        screen.edit_effort("low", cx);
+    });
+    for agent in ["orchestrator", "review-refuter", "review-validator"] {
+        assert_eq!(saved[agent]["thinking"], "low", "{agent}");
+    }
+}
+
+/// A model with no map of its levels takes them up to high, and one that
+/// doesn't reason only `off`: changing to them brings the effort along.
+#[gpui::test]
+fn a_model_with_no_level_map_takes_up_to_high(cx: &mut TestAppContext) {
+    let routes = json!({
+        "orchestrator": {"model": OPUS, "thinking": "max"},
+        "review-refuter": {"model": OPUS, "thinking": "max"},
+        "review-validator": {"model": GLM, "thinking": "low"},
+    });
+    let saved = saved_routes(routes, cx, |screen, cx| {
+        assert_eq!(screen.offered_efforts(Some("review-validator")), UP_TO_HIGH);
+        screen.edit_model("orchestrator", GLM, cx);
+        screen.edit_model("review-refuter", PLAIN, cx);
+        assert_eq!(screen.offered_efforts(Some("review-refuter")), ["off"]);
+        assert_eq!(screen.offered_efforts(None), UP_TO_HIGH);
+    });
+    assert_eq!(
+        saved,
+        json!({
+            "orchestrator": {"model": GLM, "thinking": "high"},
+            "review-refuter": {"model": PLAIN, "thinking": "off"},
+            "review-validator": {"model": GLM, "thinking": "low"},
+        })
+    );
+}
+
+/// An effort saved before that its model doesn't take stays as it is until
+/// that agent is edited, even when another one is saved.
+#[gpui::test]
+fn a_saved_effort_the_model_refuses_stays_until_edited(cx: &mut TestAppContext) {
+    let routes = json!({
+        "review-refuter": {"model": HAIKU, "thinking": "max"},
+        "review-validator": {"model": HAIKU, "thinking": "low"},
+    });
+    let saved = saved_routes(routes, cx, |screen, cx| {
+        assert!(!screen.has_unsaved_edits(), "opening it changes nothing");
+        screen.edit_model("review-validator", OPUS, cx);
+    });
+    assert_eq!(
+        saved,
+        json!({
+            "review-refuter": {"model": HAIKU, "thinking": "max"},
+            "review-validator": {"model": OPUS, "thinking": "low"},
+        })
+    );
+}
+
+/// An orchestrator left untouched has no effort of its own, so it adds none
+/// to the ones offered for all.
+#[gpui::test]
+fn an_untouched_orchestrator_adds_no_effort_to_all_agents(cx: &mut TestAppContext) {
+    let routes = json!({
+        "review-refuter": {"model": HAIKU},
+        "review-validator": {"model": HAIKU},
+    });
+    let saved = saved_routes(routes, cx, |screen, cx| {
+        assert_eq!(
+            screen.offered_efforts(None),
+            ["off", "low", "medium", "high"]
+        );
+        screen.edit_effort("high", cx);
+    });
+    assert_eq!(
+        saved,
+        json!({
+            "review-refuter": {"model": HAIKU, "thinking": "high"},
+            "review-validator": {"model": HAIKU, "thinking": "high"},
+        })
+    );
 }

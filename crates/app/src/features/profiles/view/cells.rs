@@ -4,7 +4,7 @@
 use crate::shared::button::ActionButton;
 use gentle_core::profiles::{
     RouteEntry, Shared, THINKING_LEVELS, clamp_level, is_review_role, job_route, parse_model_ref,
-    shared_model, shared_thinking,
+    shared_model, shared_thinking, takes_effort,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::popover::Popover;
@@ -60,10 +60,11 @@ impl ProfilesView {
     }
 
     /// The efforts to choose from: the ones some agent of the row can take.
-    fn row_levels(&self, key: &str) -> Vec<&'static str> {
+    pub(in crate::features::profiles) fn row_levels(&self, key: &str) -> Vec<&'static str> {
         let supported: Vec<_> = self
             .target_keys(key)
             .iter()
+            .filter(|key| takes_effort(&self.draft, key))
             .map(|key| {
                 let model = self.draft.get(key).and_then(|e| e.model.as_deref());
                 supported_levels(&self.models, model)

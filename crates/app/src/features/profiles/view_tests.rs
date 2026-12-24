@@ -33,7 +33,7 @@ fn models() -> Vec<ModelChoice> {
         provider: provider.into(),
         id: id.into(),
         name: id.into(),
-        reasoning: true,
+        thinking_levels: gentle_core::profiles::THINKING_LEVELS.to_vec(),
     })
     .into()
 }

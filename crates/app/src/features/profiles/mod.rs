@@ -239,26 +239,17 @@ fn job_row(job: Job) -> String {
     format!("__job:{job:?}")
 }
 
-/// The levels a model of `models` supports: one without reasoning offers
-/// only `off`; reasoning or unknown models offer every level (`None`).
+/// The levels a model of `models` takes; an unknown one takes every level
+/// (`None`).
 fn supported_levels(models: &[ModelChoice], model: Option<&str>) -> Option<Vec<&'static str>> {
     let model = model?;
     let choice = models.iter().find(|choice| choice.route_id() == model)?;
-    (!choice.reasoning).then(|| vec!["off"])
+    Some(choice.thinking_levels.clone())
 }
 
 /// The models `session`'s agent offers, as the screen lists them.
 pub(crate) fn session_models(session: &SessionView) -> Vec<ModelChoice> {
-    session
-        .model_choices()
-        .into_iter()
-        .map(|(provider, id, name, reasoning)| ModelChoice {
-            provider,
-            id,
-            name,
-            reasoning,
-        })
-        .collect()
+    session.model_choices()
 }
 
 pub struct ProfilesView {
@@ -397,6 +388,21 @@ impl ProfilesView {
     /// Set every agent's effort, unsaved.
     pub(crate) fn edit_effort(&mut self, level: &str, cx: &mut Context<Self>) {
         self.set_thinking(ALL_ROW, Some(level.into()), cx);
+    }
+
+    /// The efforts offered for `agent`, or for every agent at once.
+    pub(crate) fn offered_efforts(&self, agent: Option<&str>) -> Vec<&'static str> {
+        self.row_levels(agent.unwrap_or(ALL_ROW))
+    }
+
+    /// Set `agent`'s model, unsaved.
+    pub(crate) fn edit_model(&mut self, agent: &str, model: &str, cx: &mut Context<Self>) {
+        self.set_model(agent, Some(model.into()), cx);
+    }
+
+    /// Press Save.
+    pub(crate) fn press_save(&mut self, cx: &mut Context<Self>) {
+        self.save(cx);
     }
 
     pub(crate) fn has_unsaved_edits(&self) -> bool {

@@ -622,7 +622,7 @@ impl ProfilesView {
         let session = self.session.as_ref()?.read(cx);
         let (on, on_id, current) = session.current_model()?;
         let choices = session.model_choices();
-        let providers: Vec<&str> = choices.iter().map(|(p, ..)| p.as_str()).collect();
+        let providers: Vec<&str> = choices.iter().map(|m| m.provider.as_str()).collect();
         let missing = missing_sign_in(
             (&provider, &id),
             Some((&on, &on_id)),
@@ -648,7 +648,7 @@ impl ProfilesView {
     fn cannot_switch(&self, (provider, id): &(String, String), cx: &App) -> Option<String> {
         let session = self.session.as_ref()?.read(cx);
         let choices = session.model_choices();
-        let providers: Vec<&str> = choices.iter().map(|(p, ..)| p.as_str()).collect();
+        let providers: Vec<&str> = choices.iter().map(|m| m.provider.as_str()).collect();
         let missing = missing_sign_in(
             (provider, id),
             None,
