@@ -12,8 +12,8 @@
 //! settings, `pins` the repository pin files, and `apply` materializes routes
 //! and runs Make default. `ProfilesView` keeps its state and queries here; its
 //! draft edits (`draft`), store actions (`actions`), the list's own state
-//! (`library`), the unsaved edits kept when the screen goes (`parked`) and
-//! render (`view`) live in child modules.
+//! (`library`), the composer's quick switch (`switch`), the unsaved edits kept
+//! when the screen goes (`parked`) and render (`view`) live in child modules.
 //!
 //! When the tab's Gentle Shell serves its config over Desktop RPC
 //! (`get_config`/`set_config`), the `profiles`, `profile_fallbacks` and
@@ -62,6 +62,7 @@ mod library;
 mod parked;
 mod pins;
 mod row;
+mod switch;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -82,6 +83,7 @@ use files::{
 };
 use library::Library;
 use parked::ParkedDraft;
+pub(crate) use switch::ProfileSwitch;
 
 /// How long the screen waits for the tab's Shell to report whether it serves
 /// the config stores before saying so instead of spinning.
@@ -245,6 +247,20 @@ fn supported_levels(models: &[ModelChoice], model: Option<&str>) -> Option<Vec<&
     (!choice.reasoning).then(|| vec!["off"])
 }
 
+/// The models `session`'s agent offers, as the screen lists them.
+pub(crate) fn session_models(session: &SessionView) -> Vec<ModelChoice> {
+    session
+        .model_choices()
+        .into_iter()
+        .map(|(provider, id, name, reasoning)| ModelChoice {
+            provider,
+            id,
+            name,
+            reasoning,
+        })
+        .collect()
+}
+
 pub struct ProfilesView {
     env: Option<Env>,
     cwd: PathBuf,
@@ -373,6 +389,20 @@ impl ProfilesView {
         self.sign_in
     }
 
+    /// Whether it asks to confirm Gentle Shell's own dialog.
+    pub(crate) fn asks_to_confirm(&self) -> bool {
+        matches!(self.confirm, Some(Confirm::ApplyProfile { .. }))
+    }
+
+    /// Set every agent's effort, unsaved.
+    pub(crate) fn edit_effort(&mut self, level: &str, cx: &mut Context<Self>) {
+        self.set_thinking(ALL_ROW, Some(level.into()), cx);
+    }
+
+    pub(crate) fn has_unsaved_edits(&self) -> bool {
+        self.change_count() > 0
+    }
+
     /// Press Use in this session.
     pub(crate) fn press_use_in_session(&mut self, cx: &mut Context<Self>) {
         self.use_in_session(cx);
@@ -456,11 +486,6 @@ impl ProfilesView {
                 },
             ),
         ];
-        // A control that had the keyboard may go with it (a confirmation, a
-        // name being typed): the screen takes it, not what is behind.
-        subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
-            this.focus.focus(window, cx);
-        }));
         subscriptions.push(cx.on_release(|this, cx| this.park(cx)));
         if let Some(session) = &session {
             subscriptions.push(cx.observe(session, |this, _, cx| this.session_changed(cx)));
@@ -1182,12 +1207,24 @@ impl ProfilesView {
     pub(crate) fn show_profile(&mut self, profile: String, cx: &mut Context<Self>) {
         self.library.editing = true;
         if self.file.has(&profile) {
+            self.set_aside();
             self.select(Some(profile), false);
             self.reveal_selected();
         } else {
             self.selected = Some(profile);
         }
         cx.notify();
+    }
+
+    /// It shows as a screen from here on (the composer's quick switch uses
+    /// it undrawn). A control that had the keyboard may go with it (a
+    /// confirmation, a name being typed): the screen takes it, not what is
+    /// behind.
+    pub(crate) fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._subscriptions
+            .push(cx.on_focus_lost(window, |this, window, cx| {
+                this.focus.focus(window, cx);
+            }));
     }
 
     /// The screen's focus, for the workspace to give it the keyboard.

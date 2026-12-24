@@ -1138,21 +1138,25 @@ impl Workspace {
         let cwd = self.active_cwd(cx);
         let models = self
             .active_session()
-            .map(|t| t.read(cx).model_choices())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(provider, id, name, reasoning)| ModelChoice {
-                provider,
-                id,
-                name,
-                reasoning,
-            })
-            .collect();
+            .map(|t| session_models(t.read(cx)))
+            .unwrap_or_default();
         let session = self.active_session();
         let view = cx.new(|cx| ProfilesView::new(cwd, models, session, window, cx));
         if let Some(profile) = profile {
             view.update(cx, |view, cx| view.show_profile(profile, cx));
         }
+        self.show_profiles(view, window, cx);
+    }
+
+    /// Show the profiles library `view`, which reads and edits the active
+    /// agent's.
+    pub(super) fn show_profiles(
+        &mut self,
+        view: Entity<ProfilesView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        view.update(cx, |view, cx| view.keep_keyboard(window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, event: &ProfilesEvent, window, cx| {
             let tab = this.active_session();
             match event {
@@ -1182,21 +1186,7 @@ impl Workspace {
                 ProfilesEvent::UseInSession { profile, model, thinking } => {
                     if let Some(tab) = tab {
                         let (profile, model, thinking) = (profile.clone(), model.clone(), thinking.clone());
-                        let note = format!(
-                            "{} \u{201c}{profile}\u{201d} {}",
-                            language::text(cx, "workspace.overlay.profile_applied.prefix"),
-                            language::text(cx, "workspace.overlay.profile_applied.suffix")
-                        );
-                        tab.update(cx, |s, cx| {
-                            s.note(note, cx);
-                            s.set_session_profile(Some(profile), cx);
-                            if let Some((provider, id)) = model {
-                                s.send_command(serde_json::json!({"type": "set_model", "provider": provider, "modelId": id}), cx);
-                            }
-                            if let Some(level) = thinking {
-                                s.send_command(serde_json::json!({"type": "set_thinking_level", "level": level}), cx);
-                            }
-                        });
+                        tab.update(cx, |s, cx| s.use_profile(profile, model, thinking, cx));
                     }
                 }
             }

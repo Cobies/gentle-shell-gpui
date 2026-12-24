@@ -31,19 +31,25 @@ pub(super) fn take(machine: Option<&str>, cx: &mut App) -> Option<ParkedDraft> {
 }
 
 impl ProfilesView {
-    /// The screen is going: keep its unsaved edits, or the ones it was
-    /// keeping that never showed.
-    pub(super) fn park(&mut self, cx: &mut App) {
-        let edits = match &self.selected {
-            Some(profile) if self.change_count() > 0 => Some(ParkedDraft {
+    /// Keep the shown profile's unsaved edits aside before another shows.
+    pub(super) fn set_aside(&mut self) {
+        if let Some(profile) = &self.selected
+            && self.change_count() > 0
+        {
+            self.parked = Some(ParkedDraft {
                 profile: profile.clone(),
                 draft: self.draft.clone(),
                 mode: self.draft_mode,
                 controlled: self.draft_controlled,
-            }),
-            _ => self.parked.take(),
-        };
-        if let Some(edits) = edits {
+            });
+        }
+    }
+
+    /// The screen is going: keep its unsaved edits, or the ones it was
+    /// keeping that never showed.
+    pub(super) fn park(&mut self, cx: &mut App) {
+        self.set_aside();
+        if let Some(edits) = self.parked.take() {
             cx.default_global::<Parked>()
                 .0
                 .insert(self.machine.clone(), edits);

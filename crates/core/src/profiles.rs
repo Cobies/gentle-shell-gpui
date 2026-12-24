@@ -31,7 +31,7 @@ pub use jobs::{
 };
 pub use library::{
     GroupRow, LIBRARY_TWO_PANES, LibraryRow, ProfileGroup, group_profiles, in_use,
-    library_list_width, library_rows, maker_name, makers,
+    library_list_width, library_rows, maker_name, makers, switch_rows,
 };
 pub use pins::{PinEval, PinRead, PinStatus, evaluate_pin, parse_pin, pin_notes, serialize_pin};
 pub use routing::{

@@ -227,6 +227,20 @@ pub fn library_rows(
     rows
 }
 
+/// The rows of the composer's quick switch: the list of [`library_rows`]
+/// with every group open, as it has nothing to open one with.
+pub fn switch_rows(
+    profiles: &[(String, Routing)],
+    query: &str,
+    in_use: &[&str],
+) -> Vec<LibraryRow> {
+    let open = group_profiles(profiles.iter().map(|(name, _)| name.as_str()))
+        .into_iter()
+        .map(|group| (group.word, false))
+        .collect();
+    library_rows(profiles, query, None, in_use, &open)
+}
+
 /// The list's width beside the editor in a screen `width` wide (both px at
 /// 100 %); `None` when they don't fit together and each takes the screen in
 /// turn.
@@ -419,6 +433,33 @@ mod tests {
         );
         assert!(rows(&all, "missing", None, &used, &folds).is_empty());
         assert_eq!(folds.len(), 2);
+    }
+
+    #[test]
+    fn the_quick_switch_lists_in_use_first_and_every_group_open() {
+        let names: Vec<String> = (1..=9)
+            .map(|n| format!("bench-{n}"))
+            .chain(["claude".to_string(), "claude-a".to_string()])
+            .collect();
+        let all: Vec<_> = names.iter().map(|name| profile(name, "")).collect();
+        let shown = |query: &str| -> Vec<String> {
+            switch_rows(&all, query, &["claude-a", "bench-2"])
+                .into_iter()
+                .filter_map(|row| match row {
+                    LibraryRow::Profile(ix) => Some(all[ix].0.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            shown(""),
+            [
+                "claude-a", "bench-2", "bench-1", "bench-3", "bench-4", "bench-5", "bench-6",
+                "bench-7", "bench-8", "bench-9", "claude",
+            ]
+        );
+        assert_eq!(shown("claude"), ["claude", "claude-a"]);
+        assert!(shown("missing").is_empty());
     }
 
     #[test]
