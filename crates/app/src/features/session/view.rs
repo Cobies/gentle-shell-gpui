@@ -354,7 +354,14 @@ impl SessionView {
             if let Some(changed) = self.sync_groups(lo..len) {
                 self.list.remeasure_items(changed);
             }
+            // A line that stops being live reads as its summary, which can
+            // wrap: its old height no longer holds, on screen or not.
+            let was = self.live.relay.as_ref().map(|relay| relay.start);
             self.sync_relay(cx);
+            let now = self.live.relay.as_ref().map(|relay| relay.start);
+            if let Some(start) = was.filter(|_| was != now) {
+                self.list.remeasure_items(start..start + 1);
+            }
         }
         self.sync_live(cx);
         self.sync_genui_live(cx);
@@ -1094,7 +1101,7 @@ impl SessionView {
 
     /// Follow the run the turn is working on: where its line shows and the
     /// title it reads, keeping the one it replaces while the change plays.
-    fn sync_relay(&mut self, cx: &App) {
+    pub(super) fn sync_relay(&mut self, cx: &App) {
         let items = &self.transcript.items;
         let (thinking, running) = (self.list.thinking(), self.list.running());
         let run = (items.len().checked_sub(1))

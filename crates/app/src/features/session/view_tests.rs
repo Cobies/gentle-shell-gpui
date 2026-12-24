@@ -9493,6 +9493,14 @@ fn a_turn_at_work_is_one_line_whose_title_moves_on(cx: &mut TestAppContext) {
         title(cx),
         Some((0, "Reading scroll.rs".into(), Some("Working…".into())))
     );
+    // A language chosen meanwhile reaches the title at once.
+    let mut choose = |code: &str| {
+        cx.update(|_, cx| crate::shared::language::use_for_test(code, cx));
+        cx.run_until_parked();
+        title(cx).map(|(_, title, _)| title)
+    };
+    assert_eq!(choose("es").as_deref(), Some("Leyendo scroll.rs"));
+    assert_eq!(choose("en").as_deref(), Some("Reading scroll.rs"));
     assert!(drawn(cx, "run-line:0"));
     assert!(!drawn(cx, "step-row:Read:src/scroll.rs"));
 
