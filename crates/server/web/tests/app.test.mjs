@@ -4171,6 +4171,48 @@ test('a thought shows as it is written, apart from the answer; written, it folds
   assert.match(rule('.thought[aria-expanded=false] .thought-text'), /-webkit-line-clamp: 5/);
 });
 
+// This phone's storage for one test: what it holds, or null when it refuses.
+function phoneStorage(t, kept = new Map()) {
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const refuse = () => { throw new Error('refused'); };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: kept
+    ? { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) }
+    : { getItem: refuse, setItem: refuse, removeItem: refuse } });
+  t.after(() => {
+    app.showThoughts(true);
+    if (before) Object.defineProperty(globalThis, 'localStorage', before);
+    else delete globalThis.localStorage;
+  });
+  return kept;
+}
+
+test('Settings has a switch for the thoughts, on unless it was turned off on this phone', async (t) => {
+  const kept = phoneStorage(t);
+  const { root } = await openSettings(t);
+  const [toggle] = all(root).filter((n) => n.getAttribute?.('role') === 'switch');
+  assert.equal(textOf(byTag(toggle, 'B')[0]), 'Thinking in the chat');
+  assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  await toggle.click();
+  assert.equal(toggle.getAttribute('aria-checked'), 'false');
+  assert.deepEqual([...kept.values()], ['hidden']);
+  await toggle.click();
+  assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  assert.equal(kept.size, 0, 'the default keeps nothing');
+});
+
+test('thoughts turned off show nowhere, written or being written, even when the phone keeps nothing', async (t) => {
+  phoneStorage(t, null);
+  app.showThoughts(false);
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Long', cwd: '/work/x' });
+  const answered = { role: 'assistant', content: [...thinking('why').content, { type: 'text', text: 'Because.' }] };
+  stream.fire('snapshot', { messages: [answered, thinking('more')], state: { isStreaming: true }, questions: [] });
+  stream.fire('record', { type: 'message_start', message: { role: 'assistant', content: [] } });
+  thinks(stream, 'thinking_delta', { delta: 'and then' });
+  await settle();
+  assert.equal(thoughtRows(root).length, 0);
+  assert.deepEqual(classed(root, 'say').map((el) => textOf(el)), ['Because.'], 'only the answer');
+});
+
 test('opening a thought reveals its beginning, and the transcript stays there', async (t) => {
   const { root, stream } = conversationOf(t, { id: 's8', state: 'idle', title: 'Long', cwd: '/work/x' });
   stream.fire('snapshot', { messages: [thinking('long')], state: {}, questions: [] });

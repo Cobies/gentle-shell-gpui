@@ -1899,6 +1899,32 @@ function toolRow(item, expanded, reveal, fetchImage) {
   return row;
 }
 
+// Whether conversations show the thoughts: chosen in Settings, for this phone
+// alone. Kept only when they are hidden; without storage, until the page goes.
+const THOUGHTS_KEY = 'gentle-shell.thoughts';
+let thoughtsHidden = null; // null: not read yet
+
+function thoughtsShown() {
+  if (thoughtsHidden == null) {
+    try {
+      thoughtsHidden = globalThis.localStorage?.getItem(THOUGHTS_KEY) === 'hidden';
+    } catch {
+      thoughtsHidden = false;
+    }
+  }
+  return !thoughtsHidden;
+}
+
+export function showThoughts(shown) {
+  thoughtsHidden = !shown;
+  try {
+    if (shown) globalThis.localStorage?.removeItem(THOUGHTS_KEY);
+    else globalThis.localStorage?.setItem(THOUGHTS_KEY, 'hidden');
+  } catch {
+    // Storage refused: it lasts until the page is loaded again.
+  }
+}
+
 // What the agent thinks, or says between its tools (providers send both as a
 // thought): whole while it is being written (`live`), then its first lines,
 // and a tap shows the rest.
@@ -2054,7 +2080,7 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
       return h('div', { class: 'prompt' }, h('div', { class: 'prompt-body' }, h('span', {}, item.text), imageStrip(item.images, ctx.fetchImage, item.held)));
     case 'assistant': {
       const text = item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
-      const thoughts = item.blocks.map((b, i) => (b.type === 'thinking' && b.text.trim()
+      const thoughts = !thoughtsShown() ? [] : item.blocks.map((b, i) => (b.type === 'thinking' && b.text.trim()
         ? thoughtRow(b.text.trim(), `${item.id}-${i}`, item.streaming && i === item.blocks.length - 1, expanded, ctx.reveal) : null)).filter(Boolean);
       if (!text && !item.error && !thoughts.length) return h('span', { hidden: true });
       return h('div', { class: 'say' }, thoughts, text || item.error ? h('div', { class: 'md' },
@@ -5119,9 +5145,25 @@ export function settingsScreen() {
           : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.')),
         hostMachine() ? h('p', { class: 'hint' }, ui('host_note', { host: hostMachine().name })) : null),
       lookSection(),
+      h('div', {}, h('h2', { class: 'label eyebrow' }, ui('conversation')), h('div', { class: 'sgroup' }, thoughts)),
       h('div', {}, h('h2', { class: 'label eyebrow' }, 'Notifications'), notes),
     ]);
   };
+  // The thoughts, shown or hidden in this phone's conversations.
+  const shownMark = h('span', { 'aria-hidden': 'true' });
+  const thoughts = h('button', { class: 'srow', type: 'button', role: 'switch', onclick: () => {
+    showThoughts(!thoughtsShown());
+    drawThoughts();
+  } },
+  h('span', { class: 'ci' }, icon('brain')),
+  h('b', {}, ui('thoughts')),
+  h('span', { class: 'd' }, ui('thoughts_note')),
+  shownMark);
+  const drawThoughts = () => {
+    thoughts.setAttribute('aria-checked', String(thoughtsShown()));
+    shownMark.setAttribute('class', `toggle${thoughtsShown() ? ' on' : ''}`);
+  };
+  drawThoughts();
   // This phone's theme: the host's, another machine's, one of the presets the
   // host answers, or the reader's own. An older shell still cached has no `gentleTheme`.
   const look = globalThis.gentleTheme;
