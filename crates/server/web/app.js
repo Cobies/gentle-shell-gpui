@@ -130,7 +130,7 @@ export const state = {
   tried: false, // a connection attempt finished, either way
   openShown: true, // the Inbox's Open group can be folded
   filter: null, // the machine the session views show, or all
-  unsent: new Map(), // `${machine}\n${session}` -> texts its screen was left before getting back
+  unsent: new Map(), // `${machine}\n${session}` -> texts not sent when its screen was left
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
 };
 
@@ -2363,7 +2363,10 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     }
     c.working = streaming;
     // The host says how many wait, not which: none left is all it can tell.
-    if (snap?.state?.pendingMessageCount === 0) c.queue = [];
+    if (snap?.state?.pendingMessageCount === 0) {
+      c.queue = [];
+      c.queuedPhotos = false;
+    }
     const entry = session();
     c.startedAt = c.working ? (entry?.state === 'working' && validTime(entry.since) && entry.since) || Date.now() : null;
     c.model = snap?.state?.model?.id || null;
@@ -2521,6 +2524,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         break;
       case 'queue_update':
         c.queue = queueOf(r);
+        if (!c.queue.length) c.queuedPhotos = false;
         break;
       case 'auto_retry_start':
         push({ kind: 'notice', tone: 'warn', text: `Retrying (${r.attempt || 0}/${r.maxAttempts || 0}): ${r.errorMessage || 'provider error'}` });
@@ -3122,8 +3126,6 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   // Redrawn only when it changes: a tap isn't lost while records stream in.
   function drawQueue(live) {
-    // Emptied while an edit or Stop asks for it, it may come back.
-    if (!c.queue.length && !c.stopping && !c.editing) c.queuedPhotos = false;
     const can = live && !c.stopping && !c.editing && !c.sending;
     const drawn = JSON.stringify([c.queue, can, c.queuedPhotos]);
     if (drawn === c.queueDrawn) return;
@@ -3161,6 +3163,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   }
 
   function tick() {
+    takeUnsent();
     elapsedText.textContent = isWorking() && c.startedAt ? elapsed(Date.now() - c.startedAt) : '';
   }
 
@@ -3238,6 +3241,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     if (!images.length && text === '/reload') return reload();
     const steer = isWorking();
     c.sending = true;
+    c.sendingText = text;
     sendError.textContent = '';
     drawChrome();
     const sent = images.slice();
@@ -3252,8 +3256,10 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       grow();
     } catch (error) {
       sendError.textContent = error.message;
+      if (left && text) putAhead([text]);
     }
     c.sending = false;
+    c.sendingText = null;
     drawChrome();
   }
 
@@ -3267,6 +3273,17 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     }
     input.value = [...texts, input.value].filter((text) => text.trim()).join('\n\n');
     grow();
+  }
+
+  // What this session's last screen was left with, unsent. It may still arrive
+  // while this one is open: Pi refuses a text after the other was left.
+  function takeUnsent() {
+    const id = key(machineId, sessionId);
+    const texts = state.unsent.get(id);
+    if (left || !texts) return;
+    state.unsent.delete(id);
+    putAhead(texts);
+    drawAct();
   }
 
   // Take every queued message out: Pi can't take one, and gives texts only.
@@ -3967,11 +3984,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   drawChrome();
   drawThumbs();
-  const unsent = state.unsent.get(key(machineId, sessionId));
-  if (unsent) {
-    state.unsent.delete(key(machineId, sessionId));
-    putAhead(unsent);
-  }
+  takeUnsent();
   const stopTick = every(1000, tick);
   // While the agent works, its subagents and processes change on their own.
   const stopPoll = every(20000, () => {
@@ -3986,6 +3999,8 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     streamDown: () => !c.linked,
     leave() {
       left = true;
+      // Not the text on its way: it comes back only if it is refused.
+      if (input.value.trim() && input.value.trim() !== c.sendingText && !c.reloading) putAhead([input.value]);
       live.close();
       stopTick();
       stopPoll();
