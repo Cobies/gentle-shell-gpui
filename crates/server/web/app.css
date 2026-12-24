@@ -93,7 +93,7 @@ html.short .queued:empty { padding-bottom: 0 }
    images, the queue and the stop error come back when the field is left. */
 html.tight .composer { padding-top: 2px; padding-bottom: 2px }
 html.tight .composer .box { flex-direction: row; align-items: center }
-html.tight .composer textarea { max-height: 44px; padding: 10px var(--inset) }
+html.tight .composer textarea { flex: 1; max-height: 44px; padding: 10px var(--inset) }
 html.tight .composer .ft { flex: none; padding: 2px }
 html.tight .queued, html.tight .stopwrap, html.tight .composer .thumbs, html.tight .composer .attach, html.tight .composer .cbar, html.tight .composer .more { display: none }
 /* At that size the transcript's own vertical padding (6 + 12 px) would push
@@ -459,7 +459,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .daily .ca:empty { display: none }
 .daily .tw { flex: none; color: var(--muted) }
 .composer.bot .box { flex-direction: row; align-items: flex-end; padding: 4px 4px 4px var(--inset) }
-.composer.bot textarea { padding-top: 10px; padding-bottom: 10px }
+.composer.bot textarea { flex: 1; padding-top: 10px; padding-bottom: 10px }
 .bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section); padding: 0 var(--inset) var(--section) }
 .bot-scroll .gform, .bot-scroll select, .bot-scroll textarea { min-width: 0 }
 .bot-scroll .hint { margin: 0 }
@@ -611,13 +611,21 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .flower { display: inline-block; color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .strip.waits .flower { color: var(--warning); animation: none }
 @keyframes breathe { 50% { opacity: .45 } }
-.queued { flex: none; padding: 0 var(--section) var(--gutter); display: grid; gap: 2px }
-.queued li { font-size: var(--tab-size); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.queued { flex: none; padding: 0 var(--section) var(--gutter); font-size: var(--tab-size); color: var(--muted) }
+.qhead { display: flex; align-items: center; justify-content: space-between; min-height: 44px }
+.qhead .ghost { gap: 4px; color: var(--petal) }
+/* About three rows, fewer over the keyboard; the rest scroll. */
+.queued ul { max-height: min(132px, calc(var(--vvh, 100vh) * .2)); overflow-y: auto; overscroll-behavior: contain }
+.queued li > * { display: flex; align-items: center; gap: var(--gap); width: 100%; min-height: 44px; color: inherit; font: inherit; text-align: left }
+.queued .qt { flex: 1; min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.queued li > .qt { min-height: 0; padding: 4px 0 }
+.queued .qe { flex: none; color: var(--fg); font-weight: 650 }
 .composer { flex: none; padding: var(--gutter) max(var(--gap), calc((100% - var(--col)) / 2)) var(--gap) }
 /* The box: the message on top, then attach, the bar of options and the one action. */
 .box { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--panel-radius) }
 .box:focus-within { outline: 2px solid var(--petal); outline-offset: -1px }
-.box textarea { flex: 1; min-width: 0; background: none; border: 0; resize: none; min-height: 44px; max-height: 9.5rem; padding: var(--inset) var(--inset) 0; color: var(--fg); font-size: var(--title-size); line-height: 1.5; outline: 0 }
+/* `flex: 1` in this column would ignore the height the composer sets as it grows. */
+.box textarea { flex: none; min-width: 0; background: none; border: 0; resize: none; min-height: 44px; max-height: 9.5rem; padding: var(--inset) var(--inset) 0; color: var(--fg); font-size: var(--title-size); line-height: 1.5; outline: 0 }
 .box textarea::placeholder { color: var(--muted) }
 .box textarea:disabled { cursor: not-allowed }
 .box .ft { display: flex; align-items: center; padding: 0 4px 4px 0; min-width: 0 }
