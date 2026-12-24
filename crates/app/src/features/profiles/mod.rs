@@ -54,7 +54,6 @@ use crate::shared::language;
 
 mod actions;
 mod apply;
-mod compact;
 mod draft;
 mod env;
 mod files;
@@ -268,9 +267,6 @@ pub struct ProfilesView {
     /// The read of that file in flight.
     _accounts_read: Task<()>,
     selected: Option<String>,
-    /// Compact one-line rows instead of the default two-line rows;
-    /// remembered in the app's settings.
-    compact: bool,
     stored: Routing,
     draft: Routing,
     /// The shown profile's orchestrator mode as saved, and as edited.
@@ -464,12 +460,6 @@ impl ProfilesView {
             claude_accounts: None,
             _accounts_read: Task::ready(()),
             selected: None,
-            compact: compact::initial(
-                crate::shared::themes::store_path()
-                    .as_deref()
-                    .map(compact::read_compact),
-                compact::session_compact,
-            ),
             stored: Routing::default(),
             draft: Routing::default(),
             stored_mode: OrchestratorMode::default(),
