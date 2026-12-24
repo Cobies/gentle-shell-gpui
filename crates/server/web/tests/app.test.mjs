@@ -5496,6 +5496,7 @@ test('a tap on transcript text dismisses the composer without disturbing selecti
 
 test('the composer’s field keeps the height set as it grows; alone in its row it fills the width', () => {
   assert.match(rule('.box textarea'), /flex: none/);
+  assert.match(rule('.composer.bot textarea'), /flex: 1/, 'beside Send it fills the row');
   assert.match(rule('html.tight .composer textarea'), /flex: 1/);
 });
 
@@ -5630,6 +5631,81 @@ test('Stop puts the queued messages in the composer, unsent, and still stops whe
   await settle();
   assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'abort' }]);
   assert.equal(field.value, '');
+});
+
+test('a tap edits the message it was shown on, though the queue moved before the row was drawn again', async (t) => {
+  const { root, stream, sent, field } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (x.type === 'clear_queue' ? taken(['two']) : answer({})));
+  const row = buttonNamed(root, 'Edit queued message: two');
+  stream.fire('record', { type: 'queue_update', steering: ['two'], followUp: [] });
+  await row.click();
+  await settle();
+  assert.equal(field.value, 'two');
+  assert.deepEqual(sent, [{ type: 'clear_queue' }]);
+});
+
+test('a photo still queued after a failed edit keeps its warning', async (t) => {
+  const { root, stream } = await queuedOf(t, { steering: ['one'] }, (x) => (x.type === 'clear_queue' ? refusal('no') : answer({})));
+  globalThis.FileReader = class { readAsDataURL() { this.result = 'data:image/png;base64,AA=='; queueMicrotask(() => this.onload()); } };
+  t.after(() => { delete globalThis.FileReader; });
+  const picker = byTag(root, 'INPUT').find((n) => n.getAttribute('type') === 'file');
+  for (const fn of picker.listeners.change) fn({ target: { files: [{ name: 'p.png', type: 'image/png', size: 8 }], value: '' } });
+  await settle();
+  await classed(root, 'composer')[0].fire('submit');
+  await settle();
+  stream.fire('record', { type: 'queue_update', steering: ['one', ''], followUp: [] });
+  await settle();
+  const warned = () => /Queued photos are lost/.test(root.textContent);
+  assert.ok(warned());
+  await buttonNamed(root, 'Edit queued message: one').click();
+  await settle();
+  assert.ok(warned());
+});
+
+test('a send and the queue wait for each other, so no message is taken twice', async (t) => {
+  let release;
+  const { root, sent, field } = await queuedOf(t, { steering: ['one'] },
+    (x) => new Promise((resolve) => { release = () => resolve(x.type === 'clear_queue' ? taken(['one']) : answer({})); }));
+  const composer = classed(root, 'composer')[0];
+  const row = buttonNamed(root, 'Edit queued message: one');
+  const now = buttonNamed(root, 'Send now');
+  field.value = 'two';
+  const sending = composer.fire('submit');
+  await settle();
+  row.click();
+  now.click();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'steer', message: 'two' }]);
+  release();
+  await sending;
+  await settle();
+  buttonNamed(root, 'Send now').click();
+  await settle();
+  field.value = 'three';
+  composer.fire('submit');
+  await settle();
+  assert.deepEqual(sent.slice(1), [{ type: 'clear_queue' }]);
+});
+
+test('messages taken out of the queue and refused after leaving wait in the composer of the next visit', async (t) => {
+  let release;
+  const { root, view, field } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (x.type === 'clear_queue' ? new Promise((resolve) => { release = resolve; }) : x.message === 'one' ? refusal('no') : answer({})));
+  field.value = '';
+  const editing = buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  view.leave();
+  release(taken(['one', 'two']));
+  await editing;
+  await settle();
+  const again = () => {
+    const visit = app.conversation('m', 's1');
+    const { value } = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
+    visit.leave();
+    return value;
+  };
+  assert.equal(again(), 'one');
+  assert.equal(again(), '', 'given back once');
 });
 
 test('nothing is sent ahead of the queue while an edit waits, and leaving the screen queues every message again', async (t) => {

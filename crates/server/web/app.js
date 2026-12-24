@@ -130,6 +130,7 @@ export const state = {
   tried: false, // a connection attempt finished, either way
   openShown: true, // the Inbox's Open group can be folded
   filter: null, // the machine the session views show, or all
+  unsent: new Map(), // `${machine}\n${session}` -> texts its screen was left before getting back
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
 };
 
@@ -3121,20 +3122,22 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   // Redrawn only when it changes: a tap isn't lost while records stream in.
   function drawQueue(live) {
-    if (!c.queue.length) c.queuedPhotos = false;
-    const can = live && !c.stopping && !c.editing;
+    // Emptied while an edit or Stop asks for it, it may come back.
+    if (!c.queue.length && !c.stopping && !c.editing) c.queuedPhotos = false;
+    const can = live && !c.stopping && !c.editing && !c.sending;
     const drawn = JSON.stringify([c.queue, can, c.queuedPhotos]);
     if (drawn === c.queueDrawn) return;
     c.queueDrawn = drawn;
-    const n = c.queue.length;
+    const shown = c.queue; // what a tap edits, though records move the queue before the next draw
+    const n = shown.length;
     refill(queued, n ? [
       h('div', { class: 'qhead' }, h('span', {}, ui('queue_count', { n })),
         can ? h('button', { class: 'ghost', type: 'button', 'data-key': 'queue-send', onclick: () => stop(true) }, icon('up'), ui('queue_send_now')) : null),
       can && c.queuedPhotos ? h('p', { class: 'hint' }, ui('queue_photos')) : null,
-      h('ul', {}, c.queue.map(({ text }, at) => {
+      h('ul', {}, shown.map(({ text }, at) => {
         const line = h('span', { class: 'qt' }, firstLine(text, 120));
         return h('li', {}, can
-          ? h('button', { type: 'button', 'data-key': `queue-${at}`, 'aria-label': ui('queue_edit_label', { text: firstLine(text, 120) }), onclick: () => editQueued(at) }, line, h('span', { class: 'qe' }, ui('queue_edit')))
+          ? h('button', { type: 'button', 'data-key': `queue-${at}`, 'aria-label': ui('queue_edit_label', { text: firstLine(text, 120) }), onclick: () => editQueued(shown, at) }, line, h('span', { class: 'qe' }, ui('queue_edit')))
           : line);
       })),
     ] : []);
@@ -3152,7 +3155,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       act.dataset.mode = mode;
       act.replaceChildren(...(mode === 'stop' ? [icon('stop', 'fill')] : [icon('up')]));
     }
-    act.disabled = mode === 'send' ? blocked || c.sending || c.switching || Boolean(c.replaced) || c.editing : c.stopping || c.editing;
+    act.disabled = mode === 'send' ? blocked || c.sending || c.switching || Boolean(c.replaced) || c.editing || c.stopping : c.stopping || c.editing;
     act.classList.toggle('idle', mode === 'send' && empty);
     act.setAttribute('aria-label', mode === 'stop' ? 'Stop the agent' : working ? 'Send to the running agent' : 'Send');
   }
@@ -3229,7 +3232,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   async function send() {
     const text = input.value.trim();
-    if ((!text && !images.length) || c.sending || c.switching || c.replaced || c.editing || input.disabled) return;
+    if ((!text && !images.length) || c.sending || c.switching || c.replaced || c.editing || c.stopping || input.disabled) return;
     // Alone, as on the desktop; with anything more it is a message.
     if (!images.length && text === '/resume') return showResume();
     if (!images.length && text === '/reload') return reload();
@@ -3254,8 +3257,14 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     drawChrome();
   }
 
-  // Put `texts` in the composer ahead of the draft, a blank line apart.
+  // Put `texts` in the composer ahead of the draft, a blank line apart. With
+  // the screen left, they wait for the session's next one.
   function putAhead(texts) {
+    if (left) {
+      const id = key(machineId, sessionId);
+      if (texts.length) state.unsent.set(id, [...(state.unsent.get(id) || []), ...texts]);
+      return;
+    }
     input.value = [...texts, input.value].filter((text) => text.trim()).join('\n\n');
     grow();
   }
@@ -3277,12 +3286,12 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     return refused;
   }
 
-  // Edit message `at` of the queue without stopping the turn, as the desktop
+  // Edit message `at` of the queue `shown` without stopping the turn, as the desktop
   // does: it goes to the composer and the others are queued again. Once the
   // turn is over nothing is sent unasked, so they all wait in the composer.
-  async function editQueued(at) {
-    if (c.editing || c.stopping || c.switching || c.replaced) return;
-    const shown = c.queue;
+  async function editQueued(shown, at) {
+    if (c.editing || c.stopping || c.sending || c.switching || c.replaced) return;
+    const before = c.queue;
     c.editing = true;
     c.queue = [];
     stopError.textContent = '';
@@ -3292,7 +3301,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       const found = findQueued(returned, shown, at);
       const others = returned.filter((_, i) => i !== found);
       if (left) {
-        await requeue(returned); // no composer left to keep it
+        putAhead(await requeue(returned)); // no composer left to edit it in
         return;
       }
       if (found < 0) stopError.textContent = ui('queue_gone');
@@ -3303,7 +3312,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       } else putAhead([...edited, ...others.map(({ text }) => text)]);
       if (edited.length) input.focus();
     } catch (error) {
-      if (!c.queue.length && isWorking()) c.queue = shown;
+      if (!c.queue.length && isWorking()) c.queue = before;
       stopError.textContent = error.message;
     }
     c.editing = false;
@@ -3314,7 +3323,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   // with it, and waits in the composer; `sendQueued` (Send now) sends it as a
   // new prompt instead, once the turn has stopped.
   async function stop(sendQueued = false) {
-    if (c.stopping || c.editing) return;
+    if (c.stopping || c.editing || c.sending) return;
     c.stopping = true;
     stopError.textContent = '';
     drawChrome();
@@ -3333,8 +3342,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     } catch (error) {
       stopError.textContent = stopped ? error.message : `Couldn't stop it: ${error.message}`;
     }
-    if (left && kept.length) await requeue(messages); // no composer left to keep it
-    else putAhead(kept);
+    putAhead(left && kept.length ? await requeue(messages) : kept);
     c.stopping = false;
     drawChrome();
   }
@@ -3959,6 +3967,11 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   drawChrome();
   drawThumbs();
+  const unsent = state.unsent.get(key(machineId, sessionId));
+  if (unsent) {
+    state.unsent.delete(key(machineId, sessionId));
+    putAhead(unsent);
+  }
   const stopTick = every(1000, tick);
   // While the agent works, its subagents and processes change on their own.
   const stopPoll = every(20000, () => {
