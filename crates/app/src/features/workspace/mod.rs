@@ -265,30 +265,26 @@ impl Pane {
         view.read(cx).machine_folder().cloned()
     }
 
-    /// Re-read the title, activity and conversation; whether any changed.
+    /// Re-read the title and activity; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
-        let (mut running, mut needs_you, mut todo) = (false, false, None);
-        let (mut conversation, mut done_unseen) = (self.conversation, false);
-        if let Some(session) = &self.session {
-            let session = session.read(cx);
-            running = session.is_running();
-            needs_you = session.needs_you();
-            todo = session.todo_brief(cx);
-            conversation = session.conversation();
-            let (run, finished_in) = session.last_finished();
-            done_unseen = *self.seen_run.get_or_insert(run) != run && finished_in == conversation;
-        }
+        let (running, needs_you, todo) = self.session.as_ref().map_or((false, false, None), |s| {
+            let s = s.read(cx);
+            (s.is_running(), s.needs_you(), s.todo_brief(cx))
+        });
+        let done_unseen = self.session.as_ref().is_some_and(|s| {
+            let s = s.read(cx);
+            let (run, finished_in) = s.last_finished();
+            *self.seen_run.get_or_insert(run) != run && finished_in == s.conversation()
+        });
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you
             || done_unseen != self.done_unseen
-            || conversation != self.conversation
             || todo != self.todo;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
-        self.conversation = conversation;
         self.done_unseen = done_unseen;
         self.todo = todo;
         changed

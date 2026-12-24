@@ -2380,6 +2380,46 @@ mod tests {
             })
         }
 
+        /// A canvas pane follows its floating agent to another conversation:
+        /// a notice of the new one opens it and is read with it, and one of
+        /// the last conversation no longer opens (review on issue #586).
+        #[gpui_kit::test]
+        fn a_canvas_agents_notices_follow_its_conversation(cx: &mut TestAppContext) {
+            use crate::features::notices::Reach;
+            use pi_rpc::Incoming;
+            let hello = json!({"type":"hello", "version":1, "exec":true});
+            let (workspace, mut cx, dir, _) = studio(cx, "canvas-notices", hello);
+            let agent = canvas_agent(&workspace, &dir, Default::default(), &mut cx);
+            for session in ["a", "b"] {
+                let shown = json!({"type": pi_rpc::remote::SNAPSHOT,
+                    "messages": [], "state": {"sessionId": session}});
+                let error = json!({"id": session, "method": "notify",
+                    "message": format!("from {session}"), "notifyType": "error"});
+                let batch = [
+                    Incoming::Event(shown),
+                    Incoming::Ui(serde_json::from_value(error).unwrap()),
+                ];
+                cx.update(|window, cx| {
+                    agent.update(cx, |agent, cx| agent.handle_batch(batch, window, cx))
+                });
+                cx.run_until_parked();
+            }
+            let notices = workspace.update(&mut cx, |ws, cx| {
+                ws.read_notices_of(ws.focused_pane().unwrap(), cx);
+                let store = ws.notices.read(cx);
+                store
+                    .iter()
+                    .filter(|notice| notice.message.starts_with("from "))
+                    .map(|notice| {
+                        let reach = ws.notice_reach(&notice.origin.unwrap());
+                        (notice.message.clone(), reach, notice.read)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(notices[0], ("from b".into(), Reach::Open, true));
+            assert_eq!(notices[1].1, Reach::SessionGone);
+        }
+
         /// A Sign in button in a canvas' floating agent signs in where that
         /// agent runs, this computer, while the workspace's active agent
         /// follows another machine; a button in that tab still goes there.

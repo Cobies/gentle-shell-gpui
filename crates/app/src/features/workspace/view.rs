@@ -1808,7 +1808,9 @@ done"#;
                 agent.write("switch", answer);
             }
             agent.ask(ask);
-            assert_eq!(agent.shown(), (false, 2), "{what}: asked");
+            // The pane hears of it with the session's next change.
+            let session = agent.session.read_with(&agent.cx, |s, _| s.conversation());
+            assert_eq!((agent.shown().0, session), (false, 2), "{what}: asked");
             agent.write("go", "");
             agent.settle();
             rows.push((what, agent.shown(), (true, 1)));
