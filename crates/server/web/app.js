@@ -3341,8 +3341,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       grow();
     } catch (error) {
       sendError.textContent = error.message;
-      const saved = sending.filter(({ path }) => path).map(({ path }) => path);
-      if (left && (text || saved.length)) putAhead([saved.length ? withFiles(text, saved) : text]);
+      if (left) keepUnsent(text, sending.filter((file) => files.includes(file)));
     }
     sending = [];
     drawThumbs();
@@ -3375,12 +3374,19 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     grow();
   }
 
+  // Keep `text` for the session's next screen, with those of its `attached`
+  // files its machine has already.
+  function keepUnsent(text, attached) {
+    const paths = attached.filter(({ path }) => path).map(({ path }) => path);
+    if (text.trim() || paths.length) putAhead([paths.length ? withFiles(text, paths) : text]);
+  }
+
   // What this session's last screen was left with, unsent. It may still arrive
   // while this one is open: Pi refuses a text after the other was left.
   function takeUnsent() {
     const id = key(machineId, sessionId);
     const texts = state.unsent.get(id);
-    if (left || !texts) return;
+    if (left || !texts || c.sending) return; // the text on its way is still in the composer
     state.unsent.delete(id);
     putAhead(texts);
     drawAct();
@@ -3445,7 +3451,10 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     stopError.textContent = '';
     drawChrome();
     // A queue that can't be taken out stays: Pi goes on with it, nothing is lost.
-    const messages = await clearQueue().catch(() => []);
+    const messages = await clearQueue().catch((error) => {
+      if (sendQueued) stopError.textContent = error.message;
+      return [];
+    });
     const texts = messages.map(({ text }) => text);
     let kept = texts;
     let stopped = false;
@@ -3479,6 +3488,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       return;
     }
     c.sending = true;
+    c.sendingText = '/reload';
     c.reloading = true;
     drawChrome();
     try {
@@ -3489,6 +3499,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       sendError.textContent = ui('reload_failed', { error: error.message });
     }
     c.sending = false;
+    c.sendingText = null;
     c.reloading = false;
     drawChrome();
   }
@@ -4115,7 +4126,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     leave() {
       left = true;
       // Not the text on its way: it comes back only if it is refused.
-      if (input.value.trim() && input.value.trim() !== c.sendingText && !c.reloading) putAhead([input.value]);
+      keepUnsent(input.value.trim() === c.sendingText ? '' : input.value, files.filter((file) => !sending.includes(file)));
       live.close();
       stopTick();
       stopPoll();

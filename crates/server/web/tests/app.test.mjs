@@ -5732,6 +5732,51 @@ test('a text refused after its conversation was opened again reaches that screen
   assert.equal(classed(root, 'act')[0].dataset.mode, 'send');
 });
 
+test('a text that comes back while another is being sent waits for it, so the one sent is not kept', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { root } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });
+  let answered;
+  t.mock.method(globalThis, 'fetch', async (path) => (path === 'api/command' ? new Promise((resolve) => { answered = () => resolve(answer({ success: true })); }) : answer({})));
+  const composer = classed(root, 'composer')[0];
+  const field = byTag(composer, 'TEXTAREA')[0];
+  field.value = 'new';
+  const sending = composer.fire('submit');
+  await settle();
+  app.state.unsent.set('m\ns1', ['old']);
+  t.mock.timers.tick(1000);
+  assert.equal(field.value, 'new');
+  answered();
+  await sending;
+  await settle();
+  t.mock.timers.tick(1000);
+  assert.equal(field.value, 'old');
+});
+
+test('a draft typed while the agent restarts is kept on leaving, and the command is not', async (t) => {
+  const { root, view } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });
+  t.mock.method(globalThis, 'fetch', async (path) => (path === 'api/restart' ? new Promise(() => {}) : answer({})));
+  const composer = () => classed(root, 'composer')[0];
+  const field = () => byTag(composer(), 'TEXTAREA')[0];
+  let visit = view;
+  for (const [typed, kept] of [['/reload', ''], ['next task', 'next task']]) {
+    field().value = '/reload';
+    composer().fire('submit');
+    await settle();
+    field().value = typed;
+    visit.leave();
+    visit = app.conversation('m', 's1');
+    assert.equal(field().value, kept);
+  }
+  visit.leave();
+});
+
+test('Send now says why when the queue can’t be taken out', async (t) => {
+  const { root } = await queuedOf(t, { steering: ['one'] }, (x) => (x.type === 'clear_queue' ? refusal('not now') : answer({})));
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.match(root.textContent, /not now/);
+});
+
 test('what is typed and not sent waits for the next visit, and what was sent does not', async (t) => {
   let answered;
   const { root, view } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });
@@ -7586,6 +7631,34 @@ test('a message refused after leaving waits for the next visit with the files it
   refuse();
   await sending;
   await settle();
+  const visit = app.conversation('m', 's1');
+  const { value } = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
+  visit.leave();
+  assert.equal(value, 'look\n\nAttached files:\n- /up/1/a.pdf');
+});
+
+test('files already saved wait with the text when a send fails after leaving, without one removed', async (t) => {
+  let fail;
+  const { root, view, attach, submit } = await filesOf(t, {
+    save: (x) => (x.name === 'c.pdf' ? new Promise((resolve) => { fail = () => resolve(refusal('no')); }) : answer({ success: true, data: { path: `/up/${x.name}` } })),
+  });
+  await attach(doc('a.pdf'), doc('b.pdf'), doc('c.pdf'));
+  const sending = submit('look');
+  await settle();
+  await buttonNamed(root, 'Remove a.pdf').click();
+  view.leave();
+  assert.equal(app.state.unsent.size, 0, 'on its way');
+  fail();
+  await sending;
+  await settle();
+  assert.deepEqual(app.state.unsent.get('m\ns1'), ['look\n\nAttached files:\n- /up/b.pdf']);
+});
+
+test('files saved for a message that was refused wait with its text when the screen is left later', async (t) => {
+  const { root, view, attach, submit } = await filesOf(t, { message: () => refusal('no') });
+  await attach(doc('a.pdf'));
+  await submit('look');
+  view.leave();
   const visit = app.conversation('m', 's1');
   const { value } = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
   visit.leave();
