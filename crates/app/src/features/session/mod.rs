@@ -558,9 +558,11 @@ impl SessionView {
             // Thinking shown or hidden (the effort card): every tab follows.
             thinking_view::follow(cx),
             // A language chosen later: the composer and the two pickers keep
-            // the prompt they were made with until they are given the new one.
+            // the prompt they were made with until they are given the new one,
+            // and the live line its title.
             cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
-                this.refresh_placeholders(window, cx)
+                this.refresh_placeholders(window, cx);
+                this.sync_relay(cx);
             }),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();

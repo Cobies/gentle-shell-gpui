@@ -7757,7 +7757,9 @@ fn loaded_tool_and_shell_cards_show_their_title_subject_and_line_count(cx: &mut 
         ]);
         cx.notify();
     });
-    // The finished step shows its quiet line; the shell its card.
+    // The finished step and its note are under their run's line, which shows
+    // the step's quiet line; the shell shows its card.
+    click(cx, "run-line:1");
     assert!(drawn(cx, "step-row:Run the tests:cargo test"));
     assert!(drawn(cx, "step-row:Shell:"));
     assert!(drawn(cx, "fold:4 earlier lines"));
@@ -9468,4 +9470,107 @@ fn the_question_behind_a_timed_out_one_takes_the_keyboard(cx: &mut TestAppContex
     });
     cx.simulate_input("Ada");
     assert_eq!(view.read_with(cx, |view, cx| view.dialog_text(cx)), "Ada");
+}
+
+/// The turn's work shows as one line whose title follows the work; a click
+/// unfolds what it covers, and once done it sums the run up over the answer.
+#[gpui::test]
+fn a_turn_at_work_is_one_line_whose_title_moves_on(cx: &mut TestAppContext) {
+    let (view, cx) = pane_tab(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    let send = |cx: &mut VisualTestContext, events: Vec<Value>| {
+        view.update_in(cx, |view, window, cx| {
+            let events = events.into_iter().map(pi_rpc::Incoming::Event);
+            view.handle_batch(events, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let title = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            let relay = view.live.relay.as_ref()?;
+            let before = relay.before.as_ref().map(|(title, _)| title.to_string());
+            Some((relay.start, relay.title.to_string(), before))
+        })
+    };
+    let message = |kind: &str, content: Value| json!({"type": kind, "message": {"role": "assistant", "content": content}});
+    let start = |id: &str, path: &str| json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "read", "args": {"path": path}});
+    let end = |id: &str, failed: bool| {
+        json!({"type": "tool_execution_end", "toolCallId": id, "toolName": "read",
+            "isError": failed, "result": {"content": [{"type": "text", "text": "x"}]}})
+    };
+
+    // From the moment the agent writes, the line holds the same place.
+    send(
+        cx,
+        vec![
+            json!({"type": "agent_start"}),
+            message("message_start", json!([])),
+        ],
+    );
+    assert_eq!(title(cx), Some((0, "Working…".into(), None)));
+    let call = json!({"type": "toolCall", "id": "a", "name": "read", "arguments": {}});
+    send(
+        cx,
+        vec![
+            message("message_end", json!([call])),
+            start("a", "src/scroll.rs"),
+        ],
+    );
+    assert_eq!(
+        title(cx),
+        Some((0, "Reading scroll.rs".into(), Some("Working…".into())))
+    );
+    // A language chosen meanwhile reaches the title at once.
+    let mut choose = |code: &str| {
+        cx.update(|_, cx| crate::shared::language::use_for_test(code, cx));
+        cx.run_until_parked();
+        title(cx).map(|(_, title, _)| title)
+    };
+    assert_eq!(choose("es").as_deref(), Some("Leyendo scroll.rs"));
+    assert_eq!(choose("en").as_deref(), Some("Reading scroll.rs"));
+    assert!(drawn(cx, "run-line:0"));
+    assert!(!drawn(cx, "step-row:Read:src/scroll.rs"));
+
+    // The agent's own words take over, and stay out of the conversation.
+    let note = json!([{"type": "text", "text": "Now the tests. They cover it."}, call]);
+    send(
+        cx,
+        vec![
+            end("a", false),
+            message("message_start", json!([])),
+            message("message_end", note),
+            start("b", "src/tests.rs"),
+        ],
+    );
+    assert_eq!(
+        title(cx),
+        Some((0, "Now the tests".into(), Some("Reading scroll.rs".into())))
+    );
+    click(cx, "run-line:0");
+    assert!(drawn(cx, "step-row:Read:src/scroll.rs"));
+    assert!(drawn(cx, "step-row:Read:src/tests.rs"));
+    click(cx, "run-line:0");
+    assert!(!drawn(cx, "step-row:Read:src/tests.rs"));
+
+    // A failed step stays in view and the work goes on in a line after it.
+    send(cx, vec![end("b", true), start("c", "src/list.rs")]);
+    assert!(drawn(cx, "step-row:Read:src/tests.rs"));
+    assert_eq!(title(cx), Some((4, "Reading list.rs".into(), None)));
+
+    // Done: no live line; a step alone shows as itself, above the answer.
+    let answer = json!([{"type": "text", "text": "Fixed."}]);
+    send(
+        cx,
+        vec![
+            end("c", false),
+            message("message_start", json!([])),
+            message("message_end", answer),
+            json!({"type": "agent_settled"}),
+        ],
+    );
+    assert_eq!(title(cx), None);
+    assert!(drawn(cx, "run-line:0"));
+    assert!(!drawn(cx, "run-line:4"));
+    assert!(drawn(cx, "step-row:Read:src/list.rs"));
+    assert!(!drawn(cx, "working-indicator"));
 }
