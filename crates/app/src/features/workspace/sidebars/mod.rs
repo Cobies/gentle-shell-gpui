@@ -122,9 +122,9 @@ fn expanded_agent_status(
         gentle_core::tab_attention::TabStatus::NeedsYou => {
             slot.child(div().size(rems(6. / 16.)).rounded_full().bg(ui::warning()))
         }
-        gentle_core::tab_attention::TabStatus::DoneUnseen => {
-            slot.child(div().size(rems(6. / 16.)).rounded_full().bg(ui::success()))
-        }
+        gentle_core::tab_attention::TabStatus::DoneUnseen => slot
+            .debug_selector(|| "agent-status-done".into())
+            .child(div().size(rems(6. / 16.)).rounded_full().bg(ui::success())),
         gentle_core::tab_attention::TabStatus::Running if reduce_motion => slot.child(
             Icon::new(IconName::Loader)
                 .xsmall()
@@ -157,7 +157,22 @@ fn failed_agent_status() -> Div {
         .child(div().size(rems(6. / 16.)).rounded_full().bg(ui::danger()))
 }
 
-/// What another machine's session row, or the folded row over several
+/// What another machine's session row shows in the same slot: `tone`, as
+/// its server lists it, and over a quiet or sleeping one the run its open
+/// tab finished unseen ([`Workspace::finished_unseen`]).
+fn session_status(
+    tone: Option<gentle_core::remote_machines::Tone>,
+    finished: bool,
+    reduce_motion: bool,
+) -> Option<Div> {
+    use gentle_core::remote_machines::Tone;
+    if finished && matches!(tone, None | Some(Tone::Asleep | Tone::Quiet)) {
+        return expanded_agent_status(false, false, true, reduce_motion);
+    }
+    tone_status(tone, reduce_motion)
+}
+
+/// What a session's `tone`, or that of the folded row over several
 /// ([`gentle_core::remote_machines::folder_tone`]), shows in the same slot.
 fn tone_status(
     tone: Option<gentle_core::remote_machines::Tone>,
@@ -518,6 +533,13 @@ impl Workspace {
         };
         let session = self.panes.get(focused)?.session.as_ref()?.read(cx);
         session.remote_session().map(|at| at.machine.clone())
+    }
+
+    /// Whether open pane `id` shows a run finished unseen. A failure on its
+    /// session's machine is its row's to tell.
+    fn finished_unseen(&self, id: Option<PaneId>, cx: &App) -> bool {
+        id.and_then(|id| self.pane_status(id, &[], cx))
+            == Some(gentle_core::tab_attention::TabStatus::DoneUnseen)
     }
 
     /// Whether pane `id`'s agent is one of `failed` (this machine's server

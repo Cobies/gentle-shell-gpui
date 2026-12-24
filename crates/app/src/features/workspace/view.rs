@@ -57,7 +57,7 @@ impl Workspace {
 
     /// Pane `id`'s own state; no success while its agent is one of `failed`
     /// ([`Self::failed_here`]).
-    fn pane_status(&self, id: PaneId, failed: &[String], cx: &App) -> Option<TabStatus> {
+    pub(super) fn pane_status(&self, id: PaneId, failed: &[String], cx: &App) -> Option<TabStatus> {
         let pane = self.panes.get(&id)?;
         let failed = self.pane_failed(id, failed, cx);
         tile_status(pane.needs_you, pane.running, failed, pane.done_unseen)

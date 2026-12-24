@@ -1132,9 +1132,11 @@ impl Workspace {
         .replace("{}", &named)
         .into();
         // The same slot as a tab's: a spinner while it works, an amber dot
-        // while it waits for you, a red one once it stopped failing.
+        // while it waits for you, a red one once it stopped failing, a green
+        // one while its open tab finished a run unseen.
         let tone = status.as_ref().map(|status| status.tone);
-        let indicator = super::tone_status(tone, cx.reduce_motion());
+        let finished = self.finished_unseen(pane, cx);
+        let indicator = super::session_status(tone, finished, cx.reduce_motion());
         let title = at.title.clone();
         let close_tip: SharedString = match folder {
             Some(_) => {
@@ -2906,6 +2908,83 @@ pub(super) mod launcher_tests {
                 assert!(!entry.failed);
             });
         });
+    }
+
+    /// Issue #586 (review): a run of another machine's session finishes in
+    /// its tab here, unseen (the window isn't active). Its row under
+    /// Machines shows it over the session being asleep, not over a failure.
+    #[gpui_kit::test]
+    fn an_open_remote_sessions_unseen_run_shows_on_its_row(cx: &mut TestAppContext) {
+        use super::super::super::isolate_test_homes;
+        use pi_rpc::Incoming;
+        use pi_rpc::remote::relay::{Activity, SessionInfo};
+        use remote::{OpenSession, SessionRef};
+        use serde_json::json;
+
+        if isolate_test_homes(
+            "features::workspace::sidebars::machines::launcher_tests::an_open_remote_sessions_unseen_run_shows_on_its_row",
+        ) {
+            return;
+        }
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-unseen-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+        let mut broken = SessionInfo::named("broken", "broken");
+        broken.activity = Some(Activity::Error);
+        let mut asleep = SessionInfo::named("asleep", "asleep");
+        asleep.activity = Some(Activity::Idle);
+        asleep.hibernated = true;
+        let (studio, _hello, _follower) =
+            studio_with_terminals(&mut cx, &dir, vec![broken, asleep]);
+        let layout = |layout, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| ws.set_tab_layout(layout, cx));
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        // Its tab opens and its agent finishes a run there.
+        let finish = |session: &str, cx: &mut VisualTestContext| {
+            let at = SessionRef {
+                machine: studio.fingerprint.clone(),
+                machine_name: studio.name.clone(),
+                session: session.into(),
+                title: session.into(),
+            };
+            cx.update(|window, cx| {
+                let agent = workspace.update(cx, |ws, cx| {
+                    ws.on_open_remote_session(&OpenSession(at), window, cx);
+                    ws.active_session().unwrap()
+                });
+                agent.update(cx, |agent, cx| {
+                    let run = ["agent_start", "agent_settled"]
+                        .map(|kind| Incoming::Event(json!({ "type": kind })));
+                    agent.handle_batch(run, window, cx)
+                })
+            });
+            cx.run_until_parked();
+        };
+
+        finish("broken", &mut cx);
+        layout(TabLayout::Vertical, &mut cx);
+        assert!(cx.debug_bounds("agent-status-done").is_none(), "it failed");
+
+        finish("asleep", &mut cx);
+        layout(TabLayout::Vertical, &mut cx);
+        assert!(cx.debug_bounds("agent-status-done").is_some(), "its row");
     }
 
     pub(in crate::features::workspace::sidebars) fn relay_pair() -> (Connection, Connection) {
