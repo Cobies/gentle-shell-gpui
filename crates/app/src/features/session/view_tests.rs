@@ -9185,6 +9185,33 @@ fn a_plain_transcript_click_returns_the_keyboard_to_a_waiting_question(cx: &mut 
     });
 }
 
+/// A tab attached to a session this computer's server already ran (an
+/// assignment's) is this computer's, whatever backend its folder opens now.
+#[gpui::test]
+fn an_attached_session_of_this_computer_signs_in_here(cx: &mut TestAppContext) {
+    use gentle_core::backend::Backend;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let cwd = std::path::PathBuf::from(r"\\wsl.localhost\Ubuntu\home\dev\app");
+    assert_ne!(crate::features::backend::for_tab(&cwd), Backend::Local);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let at = crate::features::remote::SessionRef {
+            machine: gentle_core::remote_machines::THIS_MACHINE.into(),
+            machine_name: "This machine".into(),
+            session: "7".into(),
+            title: "agent".into(),
+        };
+        let mut view = SessionView::new_remote(cwd, at, window, cx);
+        view.backend.started = true;
+        view
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.credential_backend(), Backend::Local);
+    });
+}
+
 /// An expired login says so and offers the Sign in screen, on a failed
 /// answer and on a notice; a refresh that failed otherwise keeps its text.
 #[gpui::test]

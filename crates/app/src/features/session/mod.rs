@@ -904,6 +904,15 @@ impl SessionView {
     /// Credentials belong to the backend fixed when this agent starts, not
     /// necessarily the choice currently saved for newly opened agents.
     pub(crate) fn credential_backend(&self) -> gentle_core::backend::Backend {
+        // This computer's server runs its agents here: a tab attached to one
+        // started no agent of its own to say so.
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(|at| at.machine == gentle_core::remote_machines::THIS_MACHINE)
+        {
+            return gentle_core::backend::Backend::Local;
+        }
         self.runs_on
             .clone()
             .unwrap_or_else(|| crate::features::backend::for_tab(&self.cwd))
