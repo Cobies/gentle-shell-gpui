@@ -1365,8 +1365,8 @@ pub(super) mod tests {
     use gpui_kit::{AppContext as _, Focusable as _, TestAppContext, WindowOptions};
 
     use super::super::{
-        DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, PaneKind, PaneTree,
-        Space, Tab, TabLayout, TabState, Workspace,
+        DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneId, PaneItem, PaneKind,
+        PaneTree, SessionView, Space, Tab, TabLayout, TabState, Workspace,
     };
 
     pub(in crate::features::workspace) fn workspace_window(
@@ -1472,12 +1472,142 @@ pub(super) mod tests {
         )
     }
 
+    fn started() -> pi_rpc::Incoming {
+        pi_rpc::Incoming::Event(serde_json::json!({ "type": "agent_start" }))
+    }
+
+    fn settled(aborted: bool) -> pi_rpc::Incoming {
+        pi_rpc::Incoming::Event(serde_json::json!({ "type": "agent_settled", "aborted": aborted }))
+    }
+
+    /// `batch` comes from `session`'s backend, and the window follows.
+    fn feed(
+        session: &gpui_kit::Entity<SessionView>,
+        batch: impl IntoIterator<Item = pi_rpc::Incoming>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(|window, cx| session.update(cx, |view, cx| view.handle_batch(batch, window, cx)));
+        cx.run_until_parked();
+    }
+
+    /// An agent with no real backend whose tab a terminal's covers.
+    fn covered_agent(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<Workspace>,
+        gpui_kit::VisualTestContext,
+        PaneId,
+        gpui_kit::Entity<SessionView>,
+    ) {
+        let (workspace, mut cx) = workspace_window(cx);
+        let (agent, session) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Agent, root.clone(), None, None, window, cx);
+                let agent = ws.focused_pane().unwrap();
+                let session = ws.active_session().unwrap();
+                ws.open_tab(PaneKind::Terminal, root, None, None, window, cx);
+                (agent, session)
+            })
+        });
+        cx.run_until_parked();
+        (workspace, cx, agent, session)
+    }
+
+    /// Issue #586 (review): only a run that finished is finished. A backend
+    /// that dies mid-run and a run the person stopped leave no mark, whether
+    /// or not the window saw them running; a run that settles does.
+    #[gpui::test]
+    fn only_a_finished_run_marks_its_tab(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::only_a_finished_run_marks_its_tab") {
+            return;
+        }
+        let (workspace, mut cx, agent, session) = covered_agent(cx);
+        let marked = |cx: &mut gpui_kit::VisualTestContext| {
+            workspace.read_with(cx, |ws, _| ws.panes[&agent].done_unseen)
+        };
+        let died = || pi_rpc::Incoming::Exited(Some(1));
+        let mut wrong = Vec::new();
+        for (what, end) in [
+            ("stopped", (|| settled(true)) as fn() -> pi_rpc::Incoming),
+            ("died", died),
+        ] {
+            for one_batch in [true, false] {
+                if one_batch {
+                    feed(&session, [started(), end()], &mut cx);
+                } else {
+                    feed(&session, [started()], &mut cx);
+                    workspace.read_with(&cx, |ws, _| assert!(ws.panes[&agent].running));
+                    feed(&session, [end()], &mut cx);
+                }
+                if marked(&mut cx) {
+                    wrong.push((what, one_batch));
+                    workspace.update(&mut cx, |ws, _| {
+                        ws.panes.get_mut(&agent).unwrap().done_unseen = false
+                    });
+                }
+            }
+        }
+        assert_eq!(wrong, [], "marked (what, in one batch) without finishing");
+
+        feed(&session, [started()], &mut cx);
+        feed(&session, [settled(false)], &mut cx);
+        assert!(marked(&mut cx), "a run that settled finished");
+    }
+
+    /// Issue #586 (review): the mark is the finished conversation's. Resuming
+    /// or renaming it keeps the mark; another conversation in its pane takes
+    /// it away, and brings its own when it finishes.
+    #[gpui::test]
+    fn another_conversation_drops_the_finished_mark(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::view::tests::another_conversation_drops_the_finished_mark",
+        ) {
+            return;
+        }
+        let (workspace, mut cx, agent, session) = covered_agent(cx);
+        let marked = |cx: &mut gpui_kit::VisualTestContext| {
+            workspace.update(cx, |ws, cx| {
+                ws.refresh_titles(cx);
+                ws.panes[&agent].done_unseen
+            })
+        };
+        let shown = std::path::PathBuf::from("a.jsonl");
+        session.update(&mut cx, |view, cx| {
+            view.resume_when_ready(shown.clone(), cx)
+        });
+        feed(&session, [started(), settled(false)], &mut cx);
+        assert!(marked(&mut cx));
+
+        session.update(&mut cx, |view, cx| {
+            view.open_session(shown, cx);
+            view.rename("renamed".into(), cx);
+        });
+        assert!(marked(&mut cx), "the same conversation");
+
+        session.update(&mut cx, |view, cx| view.open_session("b.jsonl".into(), cx));
+        assert!(!marked(&mut cx), "another conversation");
+        feed(&session, [started(), settled(false)], &mut cx);
+        assert!(marked(&mut cx), "that one finished too");
+    }
+
     /// Issue #586: a run that ends in a background tab leaves the "done,
     /// unseen" mark on its tab and its workspace; focusing the tab clears it.
     #[gpui::test]
     fn a_run_ending_unseen_marks_the_tab_until_focus(cx: &mut TestAppContext) {
-        use crate::features::session::SessionEvent;
-
         if isolated(
             "features::workspace::view::tests::a_run_ending_unseen_marks_the_tab_until_focus",
         ) {
@@ -1511,10 +1641,9 @@ pub(super) mod tests {
         cx.run_until_parked();
 
         // The agent was running; its run ends while the terminal tab shows.
-        workspace.update(&mut cx, |ws, _| {
-            ws.panes.get_mut(&agent).unwrap().running = true
-        });
-        cx.update(|_, cx| session.update(cx, |_, cx| cx.emit(SessionEvent::ChromeChanged)));
+        feed(&session, [started()], &mut cx);
+        workspace.read_with(&cx, |ws, _| assert!(ws.panes[&agent].running));
+        feed(&session, [settled(false)], &mut cx);
         cx.run_until_parked();
         workspace.read_with(&cx, |ws, cx| {
             assert!(ws.panes[&agent].done_unseen, "the run ended unseen");
@@ -1543,8 +1672,6 @@ pub(super) mod tests {
     /// leaves no mark once the window draws.
     #[gpui::test]
     fn a_run_ending_in_the_shown_pane_leaves_no_dot(cx: &mut TestAppContext) {
-        use crate::features::session::SessionEvent;
-
         if isolated(
             "features::workspace::view::tests::a_run_ending_in_the_shown_pane_leaves_no_dot",
         ) {
@@ -1564,10 +1691,9 @@ pub(super) mod tests {
         cx.run_until_parked();
 
         // The shown agent was running; its run ends while it is on screen.
-        workspace.update(&mut cx, |ws, _| {
-            ws.panes.get_mut(&agent).unwrap().running = true
-        });
-        cx.update(|_, cx| session.update(cx, |_, cx| cx.emit(SessionEvent::ChromeChanged)));
+        feed(&session, [started()], &mut cx);
+        workspace.read_with(&cx, |ws, _| assert!(ws.panes[&agent].running));
+        feed(&session, [settled(false)], &mut cx);
         cx.run_until_parked();
         cx.update(|window, _| {
             window.activate_window();
@@ -1764,7 +1890,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         // The pane has not read the ended run yet when the window draws it.
         workspace.update(&mut cx, |ws, _| {
-            ws.panes.get_mut(&agent).unwrap().runs_ended = Some(0)
+            ws.panes.get_mut(&agent).unwrap().runs_finished = Some(0)
         });
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -1790,8 +1916,6 @@ pub(super) mod tests {
     /// stays marked; closing the screen shows the pane and clears it.
     #[gpui::test]
     fn a_run_ending_under_the_agents_screen_keeps_its_mark(cx: &mut TestAppContext) {
-        use crate::features::session::SessionEvent;
-
         if isolated(
             "features::workspace::view::tests::a_run_ending_under_the_agents_screen_keeps_its_mark",
         ) {
@@ -1817,10 +1941,9 @@ pub(super) mod tests {
                 view.open_agents_panel(crate::features::session::AgentsTab::default(), cx)
             })
         });
-        workspace.update(&mut cx, |ws, _| {
-            ws.panes.get_mut(&agent).unwrap().running = true
-        });
-        cx.update(|_, cx| session.update(cx, |_, cx| cx.emit(SessionEvent::ChromeChanged)));
+        feed(&session, [started()], &mut cx);
+        workspace.read_with(&cx, |ws, _| assert!(ws.panes[&agent].running));
+        feed(&session, [settled(false)], &mut cx);
         cx.run_until_parked();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -1880,7 +2003,7 @@ pub(super) mod tests {
                         running,
                         needs_you,
                         done_unseen,
-                        runs_ended: None,
+                        runs_finished: None,
                         todo: None,
                         _subscriptions: Vec::new(),
                     },
@@ -3110,7 +3233,7 @@ exec /bin/cat >/dev/null
                             running: false,
                             needs_you: false,
                             done_unseen: false,
-                            runs_ended: None,
+                            runs_finished: None,
                             todo: None,
                             _subscriptions: Vec::new(),
                         },

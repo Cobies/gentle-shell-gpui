@@ -8959,6 +8959,25 @@ fn a_snapshot_of_the_conversation_shown_keeps_the_view(cx: &mut TestAppContext) 
     assert_eq!(composer_text(&view, cx), "draft");
 }
 
+/// A snapshot naming another session replaces the conversation, as a switch
+/// asked here does; one of the same session (compacted) doesn't.
+#[gpui::test]
+fn a_snapshot_of_another_session_replaces_the_conversation(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let mut after = |session: &str, text: &str| {
+        let event = json!({"type": pi_rpc::remote::SNAPSHOT,
+            "messages": [{"role": "user", "content": text}, {"role": "user", "content": text}],
+            "state": {"sessionId": session}});
+        view.update_in(cx, |view, window, cx| {
+            view.handle_batch([pi_rpc::Incoming::Event(event)], window, cx);
+            view.conversation()
+        })
+    };
+    assert_eq!(after("a", "hello"), 0, "attached");
+    assert_eq!(after("a", "summary"), 0, "compacted");
+    assert_eq!(after("b", "hello"), 1, "another session");
+}
+
 /// A snapshot that doesn't continue the conversation shown (the host
 /// compacted it, or its tab went to another session) starts the view over:
 /// cards and code opened by index would name other items.

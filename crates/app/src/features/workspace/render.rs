@@ -390,7 +390,7 @@ impl Render for Workspace {
         {
             pane.done_unseen = false;
             if let Some(session) = &pane.session {
-                pane.runs_ended = Some(session.read(cx).runs_ended());
+                pane.runs_finished = Some(session.read(cx).runs_finished());
             }
         }
         // The leader guide keeps its own focus; anything that covers the

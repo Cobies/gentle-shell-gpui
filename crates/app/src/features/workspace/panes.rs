@@ -206,7 +206,7 @@ impl Workspace {
             running: false,
             needs_you: false,
             done_unseen: false,
-            runs_ended: None,
+            runs_finished: None,
             todo: None,
             _subscriptions: subscriptions,
         };
@@ -285,18 +285,14 @@ impl Workspace {
             // Tab titles, running dots and the saved conversation follow
             // each session; its other changes don't touch the chrome.
             SessionEvent::ChromeChanged => {
-                let (file, conversation) = {
-                    let session = session.read(cx);
-                    (session.session_file(), session.conversation())
-                };
+                let file = session.read(cx).session_file();
                 let Some(pane) = self.panes.get_mut(&id) else {
                     return;
                 };
+                let waited = pane.needs_you;
                 // A new conversation in the pane sets apart the notices of
                 // the last one.
-                let waited = pane.needs_you;
-                let changed = pane.sync_chrome(cx) || pane.conversation != conversation;
-                pane.conversation = conversation;
+                let changed = pane.sync_chrome(cx);
                 // Answered (here or from a paired device): its notices are moot.
                 let answered = waited && !pane.needs_you;
                 if pane.session_file != file {
@@ -513,7 +509,7 @@ impl Workspace {
             running: false,
             needs_you: false,
             done_unseen: false,
-            runs_ended: None,
+            runs_finished: None,
             todo: None,
             _subscriptions: subscriptions,
         };
@@ -599,7 +595,7 @@ impl Workspace {
             running: false,
             needs_you: false,
             done_unseen: false,
-            runs_ended: None,
+            runs_finished: None,
             todo: None,
             _subscriptions: Vec::new(),
         };

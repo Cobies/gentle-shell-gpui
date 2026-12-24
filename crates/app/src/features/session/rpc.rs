@@ -1163,15 +1163,24 @@ impl SessionView {
             || !self.transcript.items.is_empty()
                 && all
                     .zip(self.remote_shown)
-                    .is_some_and(|(messages, (count, key))| {
+                    .is_some_and(|(messages, (count, key, _))| {
                         messages.len() >= count
                             && conversation_key(session, omitted, &messages[..count]) == key
                     });
+        // Another session in this tab's place, not this one compacted.
+        let session_key = conversation_key(session, 0, &[]);
+        if self
+            .remote_shown
+            .is_some_and(|(_, _, shown)| shown != session_key)
+        {
+            self.conversation += 1;
+        }
         self.remote_shown = all.map(|messages| {
             let count = settled(messages);
             (
                 count,
                 conversation_key(session, omitted, &messages[..count]),
+                session_key,
             )
         });
         if !starting && !continues {

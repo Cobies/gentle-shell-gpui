@@ -224,13 +224,14 @@ struct Pane {
     running: bool,
     /// An agent waits on a dialog only you can answer.
     needs_you: bool,
-    /// A run ended while this pane was not on screen; seeing it clears the
-    /// mark (issue #586). The window clears it while drawing the pane.
+    /// A run finished while this pane was not on screen; seeing it clears the
+    /// mark (issue #586), and so does another conversation in the pane. The
+    /// window clears it while drawing the pane.
     done_unseen: bool,
-    /// The agent's count of ended runs when this pane last read it; `None`
+    /// The agent's count of finished runs when this pane last read it; `None`
     /// until the first read, so a pane opened on an older agent adopts its
     /// count instead of marking runs it never had.
-    runs_ended: Option<u64>,
+    runs_finished: Option<u64>,
     /// Its agent's task list, for the ring on its tab.
     todo: Option<crate::features::session::TodoBrief>,
     _subscriptions: Vec<Subscription>,
@@ -265,38 +266,34 @@ impl Pane {
         view.read(cx).machine_folder().cloned()
     }
 
-    /// Re-read the title and activity; whether any changed.
+    /// Re-read the title, activity and conversation; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
-        let (running, needs_you, todo, runs_ended) =
-            self.session
-                .as_ref()
-                .map_or((false, false, None, None), |s| {
-                    let s = s.read(cx);
-                    (
-                        s.is_running(),
-                        s.needs_you(),
-                        s.todo_brief(cx),
-                        Some(s.runs_ended()),
-                    )
-                });
-        // A run that started and ended between two reads never shows as
-        // running here; the agent's count of ended runs still catches it.
-        let ended_since =
-            matches!((self.runs_ended, runs_ended), (Some(seen), Some(now)) if now != seen);
-        if runs_ended.is_some() {
-            self.runs_ended = runs_ended;
+        let (mut running, mut needs_you, mut todo) = (false, false, None);
+        let (mut conversation, mut runs_finished) = (self.conversation, None);
+        if let Some(session) = &self.session {
+            let session = session.read(cx);
+            running = session.is_running();
+            needs_you = session.needs_you();
+            todo = session.todo_brief(cx);
+            conversation = session.conversation();
+            runs_finished = Some(session.runs_finished());
         }
-        let done_unseen = ended_since
-            || gentle_core::tab_attention::finished_unseen(self.running, running, self.done_unseen);
+        // The mark is its conversation's: another one starts without it.
+        let same = conversation == self.conversation;
+        let finished_since = self.runs_finished.is_some() && runs_finished != self.runs_finished;
+        let done_unseen = same && (self.done_unseen || finished_since);
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you
             || done_unseen != self.done_unseen
+            || !same
             || todo != self.todo;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
+        self.conversation = conversation;
+        self.runs_finished = runs_finished;
         self.done_unseen = done_unseen;
         self.todo = todo;
         changed

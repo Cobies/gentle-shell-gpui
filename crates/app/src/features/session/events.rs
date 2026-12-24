@@ -86,11 +86,7 @@ impl SessionView {
             Incoming::Exited(code) => {
                 self.backend.status = BackendStatus::Exited(code);
                 self.usage.compacting = false;
-                let was_running = self.transcript.running;
                 self.transcript.interrupt();
-                if was_running && !self.transcript.running {
-                    self.runs_ended += 1;
-                }
                 self.extension.dialogs.clear();
                 // Nothing the dead backend said or numbered applies any more.
                 self.desktop.reset();
@@ -117,7 +113,6 @@ impl SessionView {
     }
 
     fn handle_event(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let was_running = self.transcript.running;
         if matches!(
             event["type"].as_str(),
             Some(
@@ -149,9 +144,6 @@ impl SessionView {
             }
             effects
         };
-        if was_running && !self.transcript.running {
-            self.runs_ended += 1;
-        }
         match event["type"].as_str() {
             Some("queue_update") => {
                 self.activity.queue = gentle_core::message_queue::parse(event);
@@ -277,6 +269,7 @@ impl SessionView {
             self.refresh_stats(cx);
             // A stopped turn needs no alert: the user just stopped it.
             if event["aborted"] != true {
+                self.runs_finished += 1;
                 cx.emit(SessionEvent::Activity);
                 let active = window.is_window_active();
                 crate::features::alerts::fire(
