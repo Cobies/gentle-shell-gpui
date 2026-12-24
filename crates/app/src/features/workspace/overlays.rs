@@ -2474,7 +2474,7 @@ mod tests {
                 }
                 cx.run_until_parked();
                 sign_in(&workspace, &mut cx).read_with(&cx, |view, _| {
-                    assert_eq!(view.remote_label(), Some(backend.label().as_str()));
+                    assert_eq!(view.remote_backend(), Some(&backend));
                     assert!(!view.offers_terminal());
                 });
                 cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_overlay(window, cx)));

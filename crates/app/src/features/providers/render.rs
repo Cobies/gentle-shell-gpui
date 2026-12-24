@@ -123,14 +123,15 @@ impl Render for ProvidersView {
                     ),
                 )
                 .into_any_element()
-        } else if let Some((cwd, label)) = &self.remote {
-            let (cwd, label) = (cwd.clone(), label.clone());
+        } else if let Some((cwd, backend)) = &self.remote {
+            let (cwd, label) = (cwd.clone(), backend.label());
+            let terminal_there = self.offers_terminal();
             let command = if self.mode == Mode::Logout {
                 "/logout"
             } else {
                 "/login"
             };
-            let message = if self.terminal_there {
+            let message = if terminal_there {
                 format!(
                     "{} {label}{} {label}{}",
                     language::text(cx, "providers.remote.agents_run_on"),
@@ -153,7 +154,7 @@ impl Render for ProvidersView {
             v_flex()
                 .gap_3()
                 .child(notice(IconName::SquareTerminal, ui::accent(), message))
-                .when(self.terminal_there, |d| {
+                .when(terminal_there, |d| {
                     d.child(
                         h_flex().child(
                             ActionButton::new("providers-remote-login")

@@ -72,10 +72,7 @@ pub struct ProvidersView {
     focus: FocusHandle,
     /// Where the folder's agents run, when not on this computer: they sign in
     /// there (`/login` in a terminal), not with this computer's helper.
-    remote: Option<(PathBuf, String)>,
-    /// A new terminal opens on `remote` too: it uses the folder's current
-    /// backend, and the agent may run on an older one.
-    terminal_there: bool,
+    remote: Option<(PathBuf, Backend)>,
     /// The other machine it signs in on, when the tab follows one of its
     /// sessions; with why it can't, when its server is from before that or
     /// it isn't connected.
@@ -143,13 +140,18 @@ impl ProvidersView {
 
     /// The backend its agent runs on, when that isn't this computer.
     #[cfg(test)]
-    pub(crate) fn remote_label(&self) -> Option<&str> {
-        self.remote.as_ref().map(|(_, label)| label.as_str())
+    pub(crate) fn remote_backend(&self) -> Option<&Backend> {
+        self.remote.as_ref().map(|(_, backend)| backend)
     }
 
-    #[cfg(test)]
+    /// Whether a new terminal opens where the agent runs: it uses the
+    /// folder's current backend, and the agent may run on an older one.
     pub(crate) fn offers_terminal(&self) -> bool {
-        self.terminal_there
+        self.mode == Mode::Manage
+            && self
+                .remote
+                .as_ref()
+                .is_some_and(|(cwd, backend)| crate::features::backend::for_tab(cwd) == *backend)
     }
 
     fn with_backend(
@@ -162,11 +164,7 @@ impl ProvidersView {
         let mut this = Self::blank(mode, window, cx);
         match backend {
             Backend::Local => this.start(cwd, window, cx),
-            choice => {
-                this.terminal_there =
-                    mode == Mode::Manage && crate::features::backend::for_tab(&cwd) == choice;
-                this.remote = Some((cwd, choice.label()));
-            }
+            choice => this.remote = Some((cwd, choice)),
         }
         this
     }
@@ -205,7 +203,6 @@ impl ProvidersView {
             option_cursor: 0,
             focus: cx.focus_handle(),
             remote: None,
-            terminal_there: false,
             machine: None,
             _io: Task::ready(()),
             _subscriptions: subscriptions,
