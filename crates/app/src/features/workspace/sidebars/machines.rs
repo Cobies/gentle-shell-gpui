@@ -2977,6 +2977,94 @@ pub(super) mod launcher_tests {
         assert!(cx.debug_bounds("tab-asleep").is_some(), "then asleep");
     }
 
+    /// Issue #586 (review): an agent that finished unseen fails while idle,
+    /// which only its server's list tells, this machine's or another's: the
+    /// open workspace switcher stops saying "finished" by itself.
+    #[gpui_kit::test]
+    fn a_listed_failure_reaches_the_open_switcher(cx: &mut TestAppContext) {
+        use super::super::super::{Category, Workspace, isolate_test_homes};
+        use pi_rpc::Incoming;
+        use pi_rpc::remote::relay::{self, Activity, SessionInfo};
+        use remote::{OpenSession, SessionRef};
+        use serde_json::json;
+
+        if isolate_test_homes(
+            "features::workspace::sidebars::machines::launcher_tests::a_listed_failure_reaches_the_open_switcher",
+        ) {
+            return;
+        }
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "gentle-switcher-failed-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+        let _following =
+            cx.update(|_, cx| workspace.update(cx, |_, cx| Workspace::follow_machines(cx)));
+        let listed = |activity| SessionInfo {
+            activity: Some(activity),
+            ..SessionInfo::named("s", "agent")
+        };
+        let (studio, hello, _follower) =
+            studio_with_terminals(&mut cx, &dir, vec![listed(Activity::Idle)]);
+        let here = SavedMachine::this_machine();
+        cx.update(|_, cx| {
+            remote::serve_this_machine(relay_pair().0, vec![listed(Activity::Idle)], cx)
+        });
+        let mut wrong = Vec::new();
+        for machine in [here, studio] {
+            let (desktop, server) = relay_pair();
+            let at = SessionRef {
+                machine: machine.fingerprint.clone(),
+                machine_name: machine.name.clone(),
+                session: "s".into(),
+                title: "agent".into(),
+            };
+            cx.update(|window, cx| {
+                remote::reconnect(&machine.fingerprint, Some(desktop), &hello, cx);
+                let agent = workspace.update(cx, |ws, cx| {
+                    ws.on_open_remote_session(&OpenSession(at), window, cx);
+                    ws.active_session().unwrap()
+                });
+                agent.update(cx, |agent, cx| {
+                    let run = ["agent_start", "agent_settled"]
+                        .map(|kind| Incoming::Event(json!({ "type": kind })));
+                    agent.handle_batch(run, window, cx)
+                });
+                workspace.update(cx, |ws, cx| {
+                    ws.open_palette(Category::Workspaces, window, cx)
+                });
+            });
+            cx.run_until_parked();
+            let finished = |cx: &mut VisualTestContext| cx.debug_bounds("palette-activity");
+            assert!(finished(&mut cx).is_some(), "{}: finished", machine.name);
+
+            server
+                .send(&relay::sessions(&[listed(Activity::Error)]))
+                .unwrap();
+            redraw_until(&mut cx, |cx| {
+                cx.update(|_, cx| remote::failed(&machine.fingerprint, "s", cx))
+            });
+            if finished(&mut cx).is_some() {
+                wrong.push(machine.name);
+            }
+            cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_overlay(window, cx)));
+        }
+        assert_eq!(
+            wrong,
+            Vec::<String>::new(),
+            "still finished in the switcher"
+        );
+    }
+
     pub(in crate::features::workspace::sidebars) fn relay_pair() -> (Connection, Connection) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let desktop = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();

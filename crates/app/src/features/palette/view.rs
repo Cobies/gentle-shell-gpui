@@ -326,6 +326,7 @@ fn activity_badge(activity: Activity, cx: &App) -> Option<Div> {
     };
     Some(
         h_flex()
+            .debug_selector(|| "palette-activity".into())
             .flex_none()
             .gap_1()
             .text_xs()

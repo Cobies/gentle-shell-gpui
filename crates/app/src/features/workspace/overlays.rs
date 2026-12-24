@@ -109,6 +109,15 @@ impl Workspace {
             .collect()
     }
 
+    /// An open switcher keeps a copy of [`Self::workspace_rows`]: give it the
+    /// current ones.
+    pub(super) fn refresh_switcher(&self, cx: &mut Context<Self>) {
+        if let Some((Overlay::Palette(view), _)) = &self.overlay {
+            let rows = self.workspace_rows(cx);
+            view.update(cx, |view, cx| view.set_workspaces(rows, cx));
+        }
+    }
+
     /// Lists keymap file problems (one line each) among the notifications and
     /// shows them in a pop-up.
     pub fn report_keymap(

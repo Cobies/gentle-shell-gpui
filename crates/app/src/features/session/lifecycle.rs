@@ -947,6 +947,9 @@ impl SessionView {
         let (process, rx) = PiProcess::spawn(spec).expect("the stand-in backend starts");
         // Never the real one when it is first drawn.
         self.backend.started = true;
+        // A process of the tab's own, as a custom command's.
+        self.runs_on
+            .get_or_insert(gentle_core::backend::Backend::Command { prefix: Vec::new() });
         self.backend.status = BackendStatus::Ready(Link::Local(process));
         self._io = cx.spawn_in(window, async move |this, cx| {
             apply_incoming(&this, &rx, cx).await;

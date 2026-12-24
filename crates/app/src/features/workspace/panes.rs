@@ -312,11 +312,7 @@ impl Workspace {
                     view.update(cx, |view, cx| view.set_skill_dir(dir, cx));
                 }
                 if changed {
-                    // An open switcher lists every workspace's activity.
-                    if let Some((Overlay::Palette(view), _)) = &self.overlay {
-                        let (view, rows) = (view.clone(), self.workspace_rows(cx));
-                        view.update(cx, |view, cx| view.set_workspaces(rows, cx));
-                    }
+                    self.refresh_switcher(cx);
                     cx.notify();
                 }
             }

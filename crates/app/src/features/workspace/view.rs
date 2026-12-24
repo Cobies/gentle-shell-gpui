@@ -1641,8 +1641,14 @@ pub(super) mod tests {
                     let agent = ws.new_agent_pane(cwd.clone(), None, None, false, window, cx);
                     let session = ws.panes[&agent].session.clone().unwrap();
                     session.update(cx, |session, _| {
-                        session.set_fork_backend(gentle_core::backend::Backend::Command {
-                            prefix: vec![dir.0.join("no-such-launcher").display().to_string()],
+                        use gentle_core::backend::Backend;
+                        session.set_fork_backend(if served {
+                            Backend::Local
+                        } else {
+                            let launcher = dir.0.join("no-such-launcher");
+                            Backend::Command {
+                                prefix: vec![launcher.display().to_string()],
+                            }
                         });
                         session.follow_served(served.then(|| "s".into()));
                     });
@@ -1694,6 +1700,171 @@ pub(super) mod tests {
             }
         }
         assert_eq!(wrong, [], "[strip, row, workspace, drawn] finished");
+    }
+
+    /// Issue #586 (review): a tab saved with a session of this machine's
+    /// server starts a process of its own when agents now run elsewhere. Its
+    /// mark goes by that process, not by the session it kept the id of: gone
+    /// when it crashes, and back once it runs again on the same conversation.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_restored_tabs_own_agent_answers_for_its_mark(cx: &mut TestAppContext) {
+        use super::super::render::tests::drawn_workspace;
+        use crate::features::remote;
+        use crate::features::workspaces::{SavedPane, SavedTab};
+        use gentle_core::tab_attention::TabStatus;
+        use pi_rpc::remote::relay::{Activity as Listed, SessionInfo};
+        use std::os::unix::fs::PermissionsExt as _;
+        if isolated(
+            "features::workspace::view::tests::a_restored_tabs_own_agent_answers_for_its_mark",
+        ) {
+            return;
+        }
+        cx.executor().allow_parking();
+        let dir = crate::TestDir::new();
+        // Where such a process is started.
+        std::fs::create_dir_all(std::env::var_os("HOME").unwrap()).unwrap();
+        // It names one conversation, and dies when that is renamed "crash".
+        let program = dir.0.join("agent");
+        std::fs::write(
+            &program,
+            r#"#!/bin/sh
+PATH=/usr/bin:/bin
+case " $* " in *' rpc '*) ;; *) exit 1 ;; esac
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  data='{}'
+  case "$line" in
+    *'"crash"'*) exit 7 ;;
+    *'"get_state"'*) data='{"sessionId":"a","sessionFile":"a.jsonl"}' ;;
+  esac
+  printf '{"type":"response","id":"%s","success":true,"data":%s}\n' "$id" "$data"
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::features::backend::save(&gentle_core::backend::Backend::Command {
+            prefix: vec![program.display().to_string()],
+        })
+        .unwrap();
+
+        let mut space = Space::new("app".into(), dir.0.clone());
+        space.tabs.push(Tab {
+            id: 1,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Agent,
+                    cwd: dir.0.clone(),
+                    path: None,
+                    session: None,
+                    title: Some("kept".into()),
+                    served: Some("kept".into()),
+                }),
+                pinned: false,
+                focused: 0,
+                stamps: Default::default(),
+            }),
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        let wait = |what: &str,
+                    cx: &mut gpui_kit::VisualTestContext,
+                    done: &dyn Fn(&SessionView) -> bool,
+                    session: &gpui_kit::Entity<SessionView>| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !session.read_with(cx, |session, _| done(session)) {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            cx.run_until_parked();
+        };
+        let up = |session: &SessionView| session.live_session_file().is_some();
+        let (agent, session) = cx.update(|window, cx| {
+            remote::load(Some(dir.0.join("s")), Some(dir.0.join("r")), false, cx);
+            workspace.update(cx, |ws, cx| {
+                ws.activate(0, window, cx);
+                (ws.focused_pane().unwrap(), ws.active_session().unwrap())
+            })
+        });
+        wait("no start", &mut cx, &up, &session);
+        cx.update(|window, cx| {
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.open_tab(PaneKind::Terminal, dir.0.clone(), None, None, window, cx);
+                ws.set_tab_layout(TabLayout::Vertical, cx);
+            })
+        });
+        feed(&session, [started(), settled(false)], &mut cx);
+        let list = |state: Listed, cx: &mut gpui_kit::VisualTestContext| {
+            let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let connection =
+                pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Unix(ours), "h".into())
+                    .unwrap();
+            let kept = SessionInfo {
+                activity: Some(state),
+                ..SessionInfo::named("kept", "kept")
+            };
+            cx.update(|_, cx| {
+                remote::serve_this_machine(connection, vec![kept], cx);
+                cx.refresh_windows();
+            });
+            cx.run_until_parked();
+        };
+        // In the strip, the workspace and drawn, and whether its row is red.
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            let drawn = cx.debug_bounds("agent-status-done").is_some();
+            workspace.read_with(cx, |ws, cx| {
+                let space = &ws.spaces[0];
+                assert_eq!(
+                    ws.panes[&agent].session.as_ref().unwrap().read(cx).served(),
+                    Some("kept"),
+                    "what the tab saves stays"
+                );
+                let rows = ws.sidebar_tabs(0, cx);
+                let row = rows.iter().find(|row| row.pane == Some(agent)).unwrap();
+                (
+                    [
+                        ws.strip_status(&space.tabs[0], cx) == Some(TabStatus::DoneUnseen),
+                        ws.space_activity(space, cx).done == 1,
+                        drawn,
+                    ],
+                    row.failed,
+                )
+            })
+        };
+        let (marked, unmarked) = (([true; 3], false), ([false; 3], false));
+        let mut wrong = Vec::new();
+        let mut check = |what, want, cx: &mut gpui_kit::VisualTestContext| {
+            let is = shown(cx);
+            if is != want {
+                wrong.push((what, is));
+            }
+        };
+
+        check("finished", marked, &mut cx);
+        list(Listed::Error, &mut cx);
+        check("the old session listed failed", marked, &mut cx);
+        list(Listed::Idle, &mut cx);
+        session.update(&mut cx, |session, cx| session.rename("crash".into(), cx));
+        wait("alive", &mut cx, &|session| !up(session), &session);
+        check("its process crashed", unmarked, &mut cx);
+        session.update_in(&mut cx, |session, window, cx| {
+            session.restart_for_update(window, cx)
+        });
+        wait("no restart", &mut cx, &up, &session);
+        check("it runs again, before any run", marked, &mut cx);
+        assert_eq!(wrong, [], "([strip, workspace, drawn] finished, red row)");
     }
 
     /// Issue #586 (review): the mark is the last finished run's, while its

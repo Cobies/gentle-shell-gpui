@@ -844,8 +844,9 @@ impl Workspace {
             cx.observe_global::<crate::features::hydration::Hydration>(|_, cx| cx.notify()),
             // The tab order chosen in Configuration redraws the tab lists.
             cx.observe_global::<tab_order::Choice>(|_, cx| cx.notify()),
-            // A machine removed from the list takes its workspaces along.
-            Self::follow_machine_removals(cx),
+            // A machine removed from the list takes its workspaces along, and
+            // an open switcher follows what the servers list.
+            Self::follow_machines(cx),
             // A language chosen later is read again where the tab bar kept what
             // it last read (a title, a brief, the tab search's prompt): the
             // title poll would get to the titles a second later, and the
