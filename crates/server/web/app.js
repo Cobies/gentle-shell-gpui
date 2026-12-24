@@ -48,6 +48,13 @@ function firstLine(text, max = 120) {
   return clip(String(text || '').trim().split('\n')[0] || '', max);
 }
 
+// A file's size as the desktop's cards show it: "12 B", "2.0 KB", "3.0 MB".
+function sizeText(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = (bytes / 1024).toFixed(1);
+  return kb < 1024 ? `${kb} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function plural(n, one, many = `${one}s`) {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
@@ -473,13 +480,6 @@ function searchable({ search, noun, headline, every, groups }) {
 const IMAGE_SIDE = 1600;
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 async function readImage(file) {
-  if (!IMAGE_TYPES.has(file.type)) throw new Error(`${file.name || 'That file'} isn't a PNG, JPEG, WebP or GIF image.`);
-  const dataUrl = (blob) => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Couldn’t read the image.'));
-    reader.readAsDataURL(blob);
-  });
   let blob = file;
   let type = file.type;
   try {
@@ -497,8 +497,49 @@ async function readImage(file) {
   } catch {
     // A format the browser can't draw (an animated GIF): sent as it is.
   }
-  const url = await dataUrl(blob);
+  const url = await dataUrl(blob, 'Couldn’t read the image.');
   return { type: 'image', mimeType: type, data: url.slice(url.indexOf(',') + 1), url };
+}
+
+// `blob` as a data URL, or an error saying `problem`.
+function dataUrl(blob, problem) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error(problem));
+    reader.readAsDataURL(blob);
+  });
+}
+
+// The most the files of one message add up to, in bytes; images don't count.
+const FILES_LIMIT = 15 * 1024 * 1024;
+const tooMuch = (files) => files.reduce((sum, { size }) => sum + size, 0) > FILES_LIMIT;
+
+// A message's block naming its files by path, one per line, as the desktop
+// writes and reads it (`gentle_core::attachments`).
+const FILES_HEADER = 'Attached files:';
+
+// `text` with `paths` in its block, after those it names already.
+function withFiles(text, paths) {
+  const before = splitFiles(text);
+  const block = [FILES_HEADER, ...[...before.files, ...paths].map((path) => `- ${path}`)].join('\n');
+  return before.text ? `${before.text}\n\n${block}` : block;
+}
+
+// What Pi writes after the text of a message for each image it resized.
+const IMAGE_NOTE = /^\[Image: original [1-9]\d*x[1-9]\d*, displayed at [1-9]\d*x[1-9]\d*\. Multiply coordinates by \d+\.\d{2} to map to original image\.\]$/;
+
+// A message's text without its files' block, and the paths the block names.
+// Only a block of its own at the end is one, but for the notes of its `images`.
+function splitFiles(text, images = 0) {
+  let lines = String(text).trimEnd().split('\n').map((line) => line.replace(/\r$/, ''));
+  for (let left = images; left > 0 && IMAGE_NOTE.test(lines.at(-1)); left--) {
+    lines = lines.slice(0, -1).join('\n').trimEnd().split('\n');
+  }
+  let at = lines.length;
+  while (at > 0 && lines[at - 1].startsWith('- ') && lines[at - 1].length > 2) at--;
+  if (at === lines.length || lines[at - 1] !== FILES_HEADER || (at > 1 && lines[at - 2])) return { text, files: [] };
+  return { text: lines.slice(0, Math.max(at - 2, 0)).join('\n').trimEnd(), files: lines.slice(at).map((line) => line.slice(2)) };
 }
 
 // Whether a subagent or a background process is still going.
@@ -1994,6 +2035,13 @@ function imageStrip(images, fetchImage, held = false) {
   }));
 }
 
+// The names of the files a message was sent with; a tap shows one's whole path.
+function sentFiles(paths) {
+  return paths.length ? h('ul', { class: 'sent-files', 'aria-label': ui('sent_files') }, paths.map((path) => h('li', {},
+    h('button', { class: 'sent-file', type: 'button', title: path, onclick: () => openSheet(basename(path), h('p', { class: 'file-path' }, path)) },
+      icon('file'), h('span', {}, basename(path)))))) : null;
+}
+
 // How the desktop shows an extension's message (`customType`, `details`):
 // its title, a badge with its tone, and whether its text is markdown, read
 // from the top, or read from the end (a job's output).
@@ -2091,8 +2139,10 @@ export function todoProgress(tasks) {
 // `ctx.surfaceCtx(snap)` what a surface sends the reader's edits with.
 export function renderItem(item, expanded = new Set(), ctx = {}) {
   switch (item.kind) {
-    case 'user':
-      return h('div', { class: 'prompt' }, h('div', { class: 'prompt-body' }, h('span', {}, item.text), imageStrip(item.images, ctx.fetchImage, item.held)));
+    case 'user': {
+      const { text, files } = splitFiles(item.text, item.images?.length);
+      return h('div', { class: 'prompt' }, h('div', { class: 'prompt-body' }, h('span', {}, text), sentFiles(files), imageStrip(item.images, ctx.fetchImage, item.held)));
+    }
     case 'assistant': {
       // Thoughts and text in the order they were written, the text between two
       // thoughts as one.
@@ -2589,6 +2639,8 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   // the session has no extension that answers).
   const bar = { model: null, thinking: null, levels: null, percent: null, stats: null, agents: null, jobs: null, changes: null, profiles: null, profile: null };
   const images = []; // {type, mimeType, data, url} waiting to be sent
+  const files = []; // {name, size, blob, path} waiting too; `path` once the session's machine has it
+  let sending = []; // those of them on their way
   const rctx = {
     get surfaces() { return c.surfaces; },
     reveal,
@@ -2632,12 +2684,12 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       send();
     }
   } });
-  const picker = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true, onchange: (e) => {
-    addImages([...e.target.files]);
+  const picker = h('input', { type: 'file', multiple: true, hidden: true, onchange: (e) => {
+    attach([...e.target.files]);
     e.target.value = '';
   } });
-  const attachButton = h('button', { class: 'attach', type: 'button', 'aria-label': 'Attach images', onclick: () => picker.click() }, icon('clip'));
-  const thumbs = h('ul', { class: 'thumbs', 'aria-label': 'Images to send' });
+  const attachButton = h('button', { class: 'attach', type: 'button', 'aria-label': ui('attach_files'), onclick: () => picker.click() }, icon('clip'));
+  const thumbs = h('ul', { class: 'thumbs', 'aria-label': ui('attachments') });
   const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': ui('bar_label'), onscroll: edge });
   const more = h('span', { class: 'more', 'aria-hidden': 'true' });
   const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: showTodo });
@@ -3132,9 +3184,11 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
         can ? h('button', { class: 'ghost', type: 'button', 'data-key': 'queue-send', onclick: () => stop(true) }, icon('up'), ui('queue_send_now')) : null),
       can && c.queuedPhotos ? h('p', { class: 'hint' }, ui('queue_photos')) : null,
       h('ul', {}, c.queue.map(({ text }, at) => {
-        const line = h('span', { class: 'qt' }, firstLine(text, 120));
+        const sent = splitFiles(text);
+        const shown = firstLine(sent.text || sent.files.map(basename).join(', '), 120);
+        const line = h('span', { class: 'qt' }, shown);
         return h('li', {}, can
-          ? h('button', { type: 'button', 'data-key': `queue-${at}`, 'aria-label': ui('queue_edit_label', { text: firstLine(text, 120) }), onclick: () => editQueued(at) }, line, h('span', { class: 'qe' }, ui('queue_edit')))
+          ? h('button', { type: 'button', 'data-key': `queue-${at}`, 'aria-label': ui('queue_edit_label', { text: shown }), onclick: () => editQueued(at) }, line, h('span', { class: 'qe' }, ui('queue_edit')))
           : line);
       })),
     ] : []);
@@ -3143,7 +3197,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   function drawAct() {
     const { machine } = meta();
     const blocked = Boolean(c.ended) || c.gone || machine?.status === 'unreachable';
-    const empty = !input.value.trim() && !images.length;
+    const empty = !input.value.trim() && !images.length && !files.length;
     const working = isWorking() && !blocked;
     // Approve and Deny are the screen's one primary while a question waits.
     const waits = [...c.questions.values()].some((q) => !q.done);
@@ -3229,29 +3283,53 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   async function send() {
     const text = input.value.trim();
-    if ((!text && !images.length) || c.sending || c.switching || c.replaced || c.editing || input.disabled) return;
+    const attached = images.length > 0 || files.length > 0;
+    if ((!text && !attached) || c.sending || c.switching || c.replaced || c.editing || input.disabled) return;
     // Alone, as on the desktop; with anything more it is a message.
-    if (!images.length && text === '/resume') return showResume();
-    if (!images.length && text === '/reload') return reload();
-    const steer = isWorking();
+    if (!attached && text === '/resume') return showResume();
+    if (!attached && text === '/reload') return reload();
+    // Those of a send that failed and those added meanwhile.
+    if (tooMuch(files)) {
+      sendError.textContent = ui('files_limit', { name: files.at(-1).name });
+      return;
+    }
     c.sending = true;
     sendError.textContent = '';
     drawChrome();
     const sent = images.slice();
-    const cmd = { type: steer ? 'steer' : 'prompt', message: text };
-    if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
+    sending = files.slice();
     try {
+      for (const file of sending) file.path ??= await saveFile(file);
+      // Asked once they are saved: the turn may have ended, or begun, while
+      // they were, and after leaving the screen only the Inbox knows.
+      const steer = left ? meta().session?.state === 'working' : isWorking();
+      const cmd = { type: steer ? 'steer' : 'prompt', message: sending.length ? withFiles(text, sending.map(({ path }) => path)) : text };
+      if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
       await command(cmd);
       if (steer && sent.length) c.queuedPhotos = true;
       if (input.value.trim() === text) input.value = '';
       images.splice(0, images.length, ...images.filter((x) => !sent.includes(x)));
+      files.splice(0, files.length, ...files.filter((x) => !sending.includes(x)));
       drawThumbs();
       grow();
     } catch (error) {
       sendError.textContent = error.message;
     }
+    sending = [];
     c.sending = false;
     drawChrome();
+  }
+
+  // Keep `file` on the session's machine for its agent: its path there.
+  async function saveFile({ name, size, blob }) {
+    const url = size ? await dataUrl(blob, ui('file_unreadable', { name })) : ''; // an empty one has no data to cut out
+    try {
+      return (await command({ type: 'save_file', name, data: url.slice(url.indexOf(',') + 1) })).data.path;
+    } catch (error) {
+      // A server from before it hands the command to the agent.
+      if (/^unknown command\b/i.test(error.message)) throw new Error(ui('files_unsupported', { machine: meta().machine?.name || ui('its_machine') }));
+      throw error;
+    }
   }
 
   // Put `texts` in the composer ahead of the draft, a blank line apart.
@@ -3494,37 +3572,51 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     ]);
   }
 
-  // -- images
+  // -- images and files
 
-  async function addImages(files) {
-    sendError.textContent = '';
-    for (const file of files) {
+  // An image travels in the message; any other file is saved on Send.
+  async function attach(picked) {
+    const problems = [];
+    for (const blob of picked) {
+      if (!IMAGE_TYPES.has(blob.type)) {
+        const file = { name: blob.name || 'file', size: blob.size, blob };
+        if (tooMuch([...files.filter((x) => !sending.includes(x)), file])) problems.push(ui('files_limit', { name: file.name }));
+        else files.push(file);
+        continue;
+      }
       try {
-        images.push(await readImage(file));
+        images.push(await readImage(blob));
       } catch (error) {
-        sendError.textContent = error.message;
+        problems.push(error.message);
       }
     }
+    sendError.textContent = problems.join(' ');
     drawThumbs();
   }
 
   function paste(e) {
-    const files = [...(e.clipboardData?.items || [])].filter((x) => x.kind === 'file' && x.type.startsWith('image/')).map((x) => x.getAsFile()).filter(Boolean);
-    if (!files.length) return;
+    const pasted = [...(e.clipboardData?.items || [])].filter((x) => x.kind === 'file').map((x) => x.getAsFile()).filter(Boolean);
+    if (!pasted.length) return;
     // Text copied with an image (a page, a sheet) still pastes as text.
     if (!e.clipboardData.getData('text/plain')) e.preventDefault();
-    addImages(files);
+    attach(pasted);
   }
 
   function drawThumbs() {
-    refill(thumbs, images.map((img, i) => h('li', {},
+    refill(thumbs, [...images.map((img, i) => h('li', {},
       h('img', { src: img.url, alt: `Image ${i + 1}` }),
       h('button', { class: 'x', type: 'button', 'aria-label': `Remove image ${i + 1}`, onclick: () => {
         images.splice(i, 1);
         drawThumbs();
-      } }, icon('x')))));
-    thumbs.hidden = !images.length;
-    // A photo is something to send: Send, not Stop, while the agent works.
+      } }, icon('x')))), ...files.map((file) => h('li', { class: 'doc' },
+      icon('file'),
+      h('span', { class: 'dn' }, h('b', { title: file.name }, file.name), h('span', {}, sizeText(file.size))),
+      h('button', { class: 'x', type: 'button', 'aria-label': ui('file_remove', { name: file.name }), onclick: () => {
+        files.splice(files.indexOf(file), 1);
+        drawThumbs();
+      } }, icon('x'))))]);
+    thumbs.hidden = !images.length && !files.length;
+    // A photo or a file is something to send: Send, not Stop, while the agent works.
     drawAct();
   }
 

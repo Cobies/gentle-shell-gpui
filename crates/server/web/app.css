@@ -503,6 +503,12 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .prompt span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere }
 .prompt-body { min-width: 0; display: grid; gap: var(--gap) }
 .shots { display: flex; flex-wrap: wrap; gap: var(--gap) }
+.sent-files { display: flex; flex-wrap: wrap; gap: 0 var(--gap); min-width: 0 }
+.sent-files li { min-width: 0; max-width: 100% }
+.sent-file { display: flex; align-items: center; gap: 6px; min-height: 44px; max-width: 100%; font-size: var(--tab-size); color: var(--muted) }
+.sent-file:hover { color: var(--fg) }
+.sent-file span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.file-path { font: var(--tab-size)/1.5 var(--mono); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
 .tool > .shots { margin: var(--gutter) var(--inset) var(--gutter) }
 .shot { display: block; padding: 0; border-radius: var(--row-radius); overflow: hidden; border: 1px solid var(--edge) }
 .shot img { display: block; max-width: min(100%, 240px); max-height: 180px; object-fit: contain }
@@ -816,6 +822,10 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .thumbs { display: flex; gap: var(--gap); overflow-x: auto; padding: 0 0 var(--gap) }
 .thumbs li { position: relative; flex: none; padding: 6px 6px 0 0 }
 .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--row-radius); display: block; border: 1px solid var(--edge) }
+.thumbs .doc { display: flex; align-items: center; gap: var(--gap); max-width: 14rem; margin-top: 6px; padding: 0 44px 0 var(--inset); border: 1px solid var(--edge); border-radius: var(--row-radius); background: var(--raised); font-size: var(--tab-size) }
+.dn { display: grid; min-width: 0 }
+.dn b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.dn span { color: var(--muted) }
 .thumbs .x { position: absolute; top: -4px; right: -4px; width: 44px; height: 44px; display: grid; place-items: center }
 .thumbs .x svg { width: 1.375rem; height: 1.375rem; padding: 4px; border-radius: 999px; background: var(--raised); border: 1px solid var(--edge); stroke-width: 2.5 }
 /* The bar scrolls sideways; a fade at its edge and a "+N" say there is more. */
