@@ -6715,6 +6715,117 @@ test('what came of saving the default waits for whoever left before it ended', a
   assert.match(phone.status(), /^Saved “work”\. It is the default for new sessions/);
 });
 
+test('a profile’s name wraps beside the sheet’s buttons, however long', () => {
+  assert.match(rule('.sheet header h2'), /min-width: 0/);
+  assert.match(rule('.sheet header h2'), /overflow-wrap: anywhere/);
+  assert.match(rule('.part .notice span'), /overflow-wrap: anywhere/, 'and so does what is said of a deleted profile');
+});
+
+// A profile whose lost save is being read again: `finish` ends that read, taken
+// before anything that is saved meanwhile.
+async function readingAgain(t) {
+  const read = held();
+  let lost = true;
+  let reads = 0;
+  const phone = await profilesPage(t, { on: {
+    save_profile: (params) => {
+      if (!params.draft.config || !lost) return null;
+      lost = false;
+      return lostAnswer();
+    },
+    get_config: async (params, shell) => {
+      const value = structuredClone({ active: shell.active, profiles: shell.profiles, workflow: shell.workflow });
+      reads += 1;
+      if (reads === 2) await read.answer();
+      return answer({ ok: true, data: { status: 'ok', value } });
+    },
+  } });
+  await phone.open('work', 'Orchestrator', 'Astra', 'Back to work', 'Save 1 change');
+  phone.button('Read it again').click();
+  await settle();
+  return { ...phone, finish: async () => { read.finish(); await settled(); } };
+}
+
+test('a profile being read again waits to be saved or discarded, also in a sheet opened meanwhile', async (t) => {
+  const phone = await readingAgain(t);
+  const waits = () => ['Discard', 'Save 1 change'].map((name) => phone.button(name).hasAttribute('disabled'));
+  assert.deepEqual(waits(), [true, true]);
+  await phone.tap('Close');
+  await phone.open('workdefaultunsaved');
+  assert.deepEqual(waits(), [true, true]);
+  await phone.finish();
+  assert.deepEqual(waits(), [false, false]);
+  await phone.tap('Save 1 change');
+  assert.equal(phone.status(), 'Saved “work”.');
+});
+
+test('a profile being read again waits to be applied when its lost save was written', async (t) => {
+  const phone = await readingAgain(t);
+  phone.shell.profiles.work = saves(phone.asked)[0].draft.config;
+  await phone.tap('Close');
+  await phone.open('workdefaultunsaved', 'Back to profiles', 'workdefault');
+  assert.ok(phone.button('Use in this session').hasAttribute('disabled'));
+  await phone.finish();
+  assert.equal(phone.button('Use in this session').hasAttribute('disabled'), false);
+});
+
+test('a read older than another profile’s save doesn’t put its old values back', async (t) => {
+  const phone = await readingAgain(t);
+  await phone.tap('Back to profiles');
+  await phone.tap('fablesession');
+  for (const name of ['Orchestrator', 'Sol', 'Back to fable', 'Save 2 changes', 'Back to profiles']) await phone.tap(name);
+  assert.match(phone.says('fablesession'), /gpt-6\.2-sol · high/);
+  await phone.finish();
+  assert.match(phone.says('fablesession'), /gpt-6\.2-sol · high/);
+});
+
+test('an apply that ends after its session was left and entered again reaches the conversation on screen', async (t) => {
+  for (const [lang, reply, other] of [
+    ['en-x-apply', () => answer({ ok: true, data: { status: 'applied', notes: [] } })],
+    ['en-x-apply-lost', lostAnswer],
+    ['en-x-apply-other', () => answer({ ok: true, data: { status: 'applied', notes: [] } }), true],
+  ]) {
+    await t.test(lang, async (t) => {
+      const apply = held();
+      const bound = { s1: 'fable', s2: 'fable' };
+      const phone = await phoneViews(t, lang, async (path, request) => {
+        if (path === 'api/command') return answer({ success: true, data: { models: [] } });
+        const { method, params, session } = JSON.parse(request?.body || '{}');
+        if (method === 'get_config') return answer({ ok: true, data: { status: 'ok', value: { active: 'fable', profiles: { fable: {}, work: {} } } } });
+        if (method === 'get_profile_binding') return answer({ ok: true, data: { profile: bound[session] } });
+        if (method === 'apply_profile') {
+          await apply.answer();
+          bound[session] = params.profile;
+          return reply();
+        }
+        return answer({ ok: true, data: {} });
+      });
+      phone.sources[0].fire('machines', [studio(['s1', 's2'].map((id) => ({ id, state: 'idle', title: id, cwd: '/work/x' })))]);
+      const enter = async (session) => {
+        phone.go(`#/s/m/${session}`);
+        phone.sources.at(-1).fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [] });
+        await settled();
+      };
+      const chip = () => ofClass(phone.root, 'cbar')[0].childNodes.find((b) => /^Profiles/.test(b.getAttribute('aria-label')));
+      await enter('s1');
+      await chip().click();
+      await settled();
+      const press = async (name) => {
+        byTag(ofClass(phone.appEl, 'sheet-back')[0], 'BUTTON').find((b) => textOf(b).startsWith(name)).click();
+        await settled();
+      };
+      await press('work');
+      await press('Use in this session');
+      phone.go('#/');
+      await enter(other ? 's2' : 's1');
+      assert.equal(textOf(chip()), 'fable');
+      apply.finish();
+      await settled();
+      assert.equal(textOf(chip()), other ? 'fable' : 'work');
+    });
+  }
+});
+
 test('while searching or with a maker chosen the groups can’t be folded, and offer no toggle', async (t) => {
   const phone = await profilesPage(t, { profiles: Object.fromEntries(['solo', ...Array.from({ length: 9 }, (_, i) => `bench-${i + 1}`)].map((name) => [name, { orchestrator: { model: name === 'solo' ? OPUS : ASTRA } }])), active: 'solo', binding: { kind: 'explicit', profile: 'solo' } });
   await phone.open();

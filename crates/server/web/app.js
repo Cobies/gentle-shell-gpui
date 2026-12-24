@@ -603,7 +603,17 @@ const NOTE_TONES = { warning: 'warn', error: 'bad' };
 
 // What the open Profiles sheet shows, null while none is open. A save or an apply
 // may end after its sheet was closed and another opened: it is told here.
-let library = null; // {machine, session, store, using, landed, show}
+let library = null; // {machine, session, store, using, show}
+// How many saves and applies were done: a read one of them overtook may be older
+// than it, so it is made again.
+let landed = 0;
+async function latest(read) {
+  for (;;) {
+    const before = landed;
+    const got = await read();
+    if (before === landed) return got;
+  }
+}
 
 function profilesSheet({ machine, session, ask, readModels, readProfile, applied, edited, closed }) {
   const place = { machine: machine.name || ui('its_machine') };
@@ -613,9 +623,8 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
     library = null;
     closed();
   } });
-  // `store` is null until it is read, `using` the session's profile, and `landed`
-  // how many saves and applies ended while this sheet was open.
-  const view = { machine: machine.id, session, store: null, using: null, landed: 0, show };
+  // `store` is null until it is read; `using` is the session's profile.
+  const view = { machine: machine.id, session, store: null, using: null, show };
   library = view;
   const readStore = async () => {
     const answer = await ask('get_config', { store: 'profiles' });
@@ -640,13 +649,8 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
     sheet.hold();
     let store;
     let using;
-    let landed;
     try {
-      // What landed meanwhile may be newer than this read.
-      do {
-        landed = view.landed;
-        [store, using] = await Promise.all([readStore(), readProfile()]);
-      } while (landed !== view.landed);
+      [store, using] = await latest(() => Promise.all([readStore(), readProfile()]));
     } catch (error) {
       refill(sheet.body, [h('p', { class: 'err' }, ui('profiles_failed', { ...place, error: error.message })),
         h('button', { class: 'btn sec', type: 'button', onclick: load }, ui('profiles_read_again'))]);
@@ -772,7 +776,7 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
     const left = state.profileEdits.get(key(machine.id, name));
     if (left?.saving) return left; // its answer says what is saved
     const wasEdited = left && isEdited(left);
-    if (left && (wasEdited || left.applying.size || (left.note && !left.note.read))) {
+    if (left && (wasEdited || left.reading || left.applying.size || (left.note && !left.note.read))) {
       const moved = rules.changeCount(left.base, saved) > 0;
       left.draft = rules.rebase(left.base, left.draft, saved);
       left.base = saved;
@@ -1000,15 +1004,16 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
       ]);
       const changes = rules.changeCount(edit.base, edit.draft);
       const applying = edit.applying.has(session);
+      const waits = edit.saving || edit.reading; // what is saved is about to be known
       const button = (id, kind, text, disabled, onclick) => h('button', { class: `btn ${kind}`, type: 'button', 'data-key': `do ${id}`, disabled, onclick }, text);
       refill(foot, h('div', { class: 'acts' }, changes || edit.saving ? [
-        button('discard', 'sec', ui('profiles_discard'), edit.saving, () => {
+        button('discard', 'sec', ui('profiles_discard'), waits, () => {
           change(edit.base);
           draw();
           sheet.hold();
         }),
-        button('save', 'primary', ui(edit.saving ? 'profiles_saving' : changes === 1 ? 'profiles_save_one' : 'profiles_save', { n: changes }), edit.saving, () => save(edit)),
-      ] : button('apply', name === view.using ? 'sec' : 'primary', ui(applying ? 'profiles_applying' : name === view.using ? 'profiles_use_again' : 'profiles_use'), applying, () => apply(edit))));
+        button('save', 'primary', ui(edit.saving ? 'profiles_saving' : changes === 1 ? 'profiles_save_one' : 'profiles_save', { n: changes }), waits, () => save(edit)),
+      ] : button('apply', name === view.using ? 'sec' : 'primary', ui(applying ? 'profiles_applying' : name === view.using ? 'profiles_use_again' : 'profiles_use'), applying || waits, () => apply(edit))));
     }
 
     showProfile();
@@ -1032,9 +1037,8 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
     const notes = (result?.notes || []).map(({ text }) => text).join(' ');
     if (result?.status === 'saved') {
       edit.base = draft; // what was edited meanwhile is still to be saved
-      const open = showing();
-      if (open) open.landed += 1;
-      open?.store?.put(profile, draft);
+      landed += 1;
+      showing()?.store?.put(profile, draft);
       const more = notes.replace(`Saved "${profile}".`, '').trim();
       // Refreshing the global routing asks for an approval only the computer gives.
       edit.note = result.confirmation ? told(ui('profiles_saved_default', { ...place, profile }), 'warn') : told([ui('profiles_saved', { profile }), more].filter(Boolean).join(' '));
@@ -1059,7 +1063,7 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
     edit.reading = true;
     tell();
     try {
-      const store = await readStore();
+      const store = await latest(readStore);
       const open = showing();
       if (open?.store) open.store = store;
       const saved = store.saved(profile);
@@ -1080,9 +1084,7 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
     // The session's profile, wherever it shows now.
     const uses = (name) => {
       const open = showing();
-      if (open?.session !== session) return;
-      open.landed += 1;
-      open.using = name;
+      if (open?.session === session) open.using = name;
     };
     edit.applying.add(session);
     edit.note = null;
@@ -1092,6 +1094,7 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
       const result = await ask('apply_profile', { profile, mode: 'session' });
       const notes = (result?.notes || []).map(({ level, text }) => ({ text, tone: NOTE_TONES[level] || '' }));
       if (result?.status === 'applied') {
+        landed += 1;
         uses(profile);
         applied(profile);
         note = { lines: [{ text: ui('profiles_using', { ...place, profile }), tone: '' }, ...notes] };
@@ -1125,7 +1128,7 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
 // ---------------------------------------------------------------------------
 // Router
 
-let view = null; // the current screen: {machines?, revive?, streamDown?, leave?}
+let view = null; // the current screen: {machines?, revive?, streamDown?, leave?}, and a conversation's {session, usesProfile, readProfile}
 let firstRoute = true;
 
 // The hash's path segments; a malformed escape leads to the inbox.
@@ -4402,17 +4405,21 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     ]);
   }
 
+  function usesProfile(name) {
+    bar.profile = name;
+    refreshAgent();
+  }
+
   function showProfiles() {
+    // This session may have been left and entered again meanwhile.
+    const onScreen = () => (view?.session === key(machineId, sessionId) ? view : { usesProfile, readProfile });
     profilesSheet({
       machine: meta().machine || { id: machineId },
       session: sessionId,
       ask,
       readModels: async () => (await command({ type: 'get_available_models' })).data.models,
-      readProfile,
-      applied: (name) => {
-        bar.profile = name;
-        refreshAgent();
-      },
+      readProfile: () => onScreen().readProfile(),
+      applied: (name) => onScreen().usesProfile(name),
       edited: drawBar,
       // The bar drew its chips again meanwhile.
       closed: () => profileChip?.focus(),
@@ -4624,6 +4631,9 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     },
     revive: () => live.revive(),
     streamDown: () => !c.linked,
+    session: key(machineId, sessionId),
+    usesProfile,
+    readProfile,
     leave() {
       left = true;
       // Not the text on its way: it comes back only if it is refused.
