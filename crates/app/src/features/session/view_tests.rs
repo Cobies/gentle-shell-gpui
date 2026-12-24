@@ -6,6 +6,7 @@ mod conversation_only;
 mod remote_profiles;
 mod remote_resume;
 mod sleep;
+mod todo_panel_layout;
 mod voice;
 
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
@@ -5407,6 +5408,44 @@ fn ctrl_shift_k_between_ctrl_c_presses_does_not_close(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&view, cx), "");
 }
 
+/// `/exit` and `/quit` close the agent's pane, as the × does: the window is
+/// asked to close it and no turn is opened. Plain `exit` is a prompt.
+#[gpui::test]
+fn the_exit_commands_close_the_pane_and_open_no_turn(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let (closes, _subscription) = close_requests(&view, cx);
+
+    // The `/` menu lists both names with the sentence of the app.
+    view.read_with(cx, |view, _| {
+        let commands = view.commands();
+        for name in ["exit", "quit"] {
+            let command = commands
+                .iter()
+                .find(|command| command.name == name)
+                .unwrap_or_else(|| panic!("/{name} is not in the menu"));
+            assert_eq!(command.description, "session.builtins.exit");
+            assert!(!command.is_soon());
+        }
+    });
+
+    for (index, command) in ["/exit", "/quit"].into_iter().enumerate() {
+        view.update(cx, |view, cx| view.run_prompt(command.to_string(), cx));
+        cx.run_until_parked();
+        assert_eq!(*closes.borrow(), index + 1, "{command} closes the pane");
+        assert!(
+            view.read_with(cx, |view, _| view.live.pending.is_none()),
+            "{command} opens no turn"
+        );
+    }
+    assert_eq!(*closes.borrow(), 2, "both names close the pane");
+
+    // Plain `exit` is the agent's, not a command: it closes nothing. That it
+    // reaches the model is the parser's rule (`builtins::classify`).
+    view.update(cx, |view, cx| view.run_prompt("exit".to_string(), cx));
+    cx.run_until_parked();
+    assert_eq!(*closes.borrow(), 2, "plain exit closes nothing");
+}
+
 /// Ctrl+C while a turn runs stops it, as Esc does, and never arms the close:
 /// the next press, the agent idle again, only shows the hint.
 #[gpui::test]
@@ -9293,4 +9332,62 @@ fn model_picker_keys_need_the_tab_focused(cx: &mut TestAppContext) {
         view.read_with(cx, |view, _| !view.live.model_picker),
         "its own Esc closes it"
     );
+}
+
+/// A question that times out while another waits behind it hands the
+/// keyboard to the next one, as answering it already does (#1387).
+#[gpui::test]
+fn the_question_behind_a_timed_out_one_takes_the_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        view.receive_ui(
+            UiRequest {
+                id: "a".into(),
+                timeout: Some(50),
+                method: UiMethod::Select {
+                    title: "Pick one".into(),
+                    options: vec!["First".into(), "Second".into()],
+                },
+            },
+            window,
+            cx,
+        );
+        view.receive_ui(
+            UiRequest {
+                id: "b".into(),
+                timeout: None,
+                method: UiMethod::Input {
+                    title: "Name".into(),
+                    placeholder: Some("your name".into()),
+                },
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(view.read(cx).keyboard_target(cx).is_focused(window));
+    });
+
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.extension.dialogs.len(), 1);
+        assert!(
+            matches!(view.extension.dialogs.front(), Some(dialog) if dialog.id == "b"),
+            "the expired question is gone and the next one is in front"
+        );
+    });
+    cx.update(|window, cx| {
+        assert!(
+            view.read(cx).keyboard_target(cx).is_focused(window),
+            "the next question takes the keyboard"
+        );
+    });
+    cx.simulate_input("Ada");
+    assert_eq!(view.read_with(cx, |view, cx| view.dialog_text(cx)), "Ada");
 }
