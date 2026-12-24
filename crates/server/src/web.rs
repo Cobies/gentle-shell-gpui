@@ -166,7 +166,7 @@ const MACHINE_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// The client, by path: its type and its bytes, from `crates/server/web/`,
 /// which is committed with the server and built into it (no build step).
-const FILES: [(&str, &str, &[u8]); 14] = [
+const FILES: [(&str, &str, &[u8]); 15] = [
     (
         "/",
         "text/html; charset=utf-8",
@@ -191,6 +191,11 @@ const FILES: [(&str, &str, &[u8]); 14] = [
         "/surfaces.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/surfaces.js"),
+    ),
+    (
+        "/profiles.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/profiles.js"),
     ),
     (
         "/sky.js",
@@ -1681,7 +1686,7 @@ mod tests {
         assert!(index.contains("href=\"app.css\""), "{index}");
         // The modules app.js imports are served too.
         let app = String::from_utf8(FILES[1].2.to_vec()).unwrap();
-        for module in ["dom.js", "rich.js", "surfaces.js"] {
+        for module in ["dom.js", "rich.js", "surfaces.js", "profiles.js"] {
             assert!(app.contains(&format!("'./{module}'")), "{module}");
             assert!(
                 FILES

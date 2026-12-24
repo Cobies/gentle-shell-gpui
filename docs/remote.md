@@ -400,7 +400,13 @@ Profiles on a tab of another machine shows and changes that machine's profiles o
 
 When that machine's Gentle Shell can't serve its configuration (no Desktop extension, a gentle-pi without `get_config`, the channel failed, or the session's connection is down), the screen says so, naming the machine, and shows nothing else. An older Gentle Shell there without `apply_profile` can't Make default from here either: run `/gentle:profiles` in a terminal on that machine.
 
-The phone does the same: its Profiles sheet asks the session's own machine (`POST /api/desktop` goes through `hub.rs` to that machine's server and agent), says whose profiles they are when that machine isn't the host, and names it when it can't show them.
+The phone does the same: its Profiles sheet asks the session's own machine (`POST /api/desktop` goes through `hub.rs` to that machine's server and agent), and always names it, also when it can't show them.
+
+- **The library.** The profile this session uses (`get_profile_binding`, never the default) and the default come first under In use, then the rest by the first word of their names. The search reads names, models and efforts, and the chips keep one model maker's.
+- **One profile.** All agents, each job and one agent of a job take a model, an effort or inherit, and Fast where the model offers it (`offersFast` in `profiles.js`, gentle-pi's own list: no request reports it). Also who writes code and Controlled Engineering. Anything the phone doesn't know in a profile is saved as it was.
+- **Unsaved edits** stay in the page when the profile, the sheet or the session is left, marked on the chip and in the list, until they are saved or discarded; closing the page asks first. They don't outlive it.
+- **Saving** sends `save_profile` once. When the profile changed elsewhere (`stale`) nothing is overwritten: the edits go on top of what is saved now, to be reviewed and saved again. Another refusal says why and keeps the edits. A lost answer says it isn't known whether it was saved and offers to read the profile again. Nothing is sent again by itself. Saving the default leaves that machine's routing for new sessions as it was, and says to make it the default again on the computer.
+- **An older Gentle Shell** without `save_profile` lists and applies its profiles, and says to update it to edit them.
 
 ### Past conversations (`/resume`) on a remote tab
 

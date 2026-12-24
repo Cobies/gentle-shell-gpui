@@ -421,7 +421,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 /* A theme in the picker: its accent and text on its background. */
 .opt .swatch { display: flex; align-items: center; justify-content: center; gap: 4px; border-color: var(--line) }
 .swatch span { width: 10px; height: 10px; border-radius: 50% }
-.looks { display: grid; gap: var(--gap) }
+.looks, .part { display: grid; gap: var(--gap) }
 .looks > .btn { justify-self: start }
 .opt.compact { min-height: 52px }
 .opt .go { color: var(--muted) }
@@ -861,6 +861,11 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .sheet .opt.on { background: var(--raised); border-color: color-mix(in srgb, var(--petal) 55%, transparent) }
 .sheet .opt.on .go { color: var(--petal) }
 .sheet .eyebrow { margin-top: var(--gap) }
+.sheet .flt { padding: 0; flex-wrap: wrap; overflow: visible }
+.part .opt b { flex-wrap: wrap }
+.part .shead { padding-left: 0; padding-right: var(--gutter) }
+.part .shead .eyebrow { margin: 0 }
+.part .count { padding: 0 }
 .sheet .acts { display: flex; gap: var(--gap); flex-wrap: wrap }
 .sheet .acts .btn { flex: 1 }
 .sheet .msg { color: var(--muted); overflow-wrap: anywhere }
