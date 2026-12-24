@@ -238,6 +238,8 @@ impl Category {
 /// A workspace as the switcher lists it.
 #[derive(Clone, Debug)]
 pub struct WorkspaceRow {
+    /// The same workspace's while the app runs, wherever it moves.
+    pub id: u64,
     /// Index in the window's workspace list.
     pub index: usize,
     pub name: String,
@@ -462,9 +464,14 @@ impl PaletteView {
     }
 
     /// Only what their agents do changed: the rows stay, and with them the
-    /// one Enter runs.
+    /// one Enter runs. The workspaces they name may have moved or gone since:
+    /// each takes its own's activity, or keeps what it had.
     pub fn set_activity(&mut self, workspaces: Vec<WorkspaceRow>, cx: &mut Context<Self>) {
-        self.workspaces = workspaces;
+        for shown in &mut self.workspaces {
+            if let Some(now) = workspaces.iter().find(|now| now.id == shown.id) {
+                shown.activity = now.activity;
+            }
+        }
         cx.notify();
     }
 }

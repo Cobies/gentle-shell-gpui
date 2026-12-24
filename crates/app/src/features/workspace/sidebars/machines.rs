@@ -3044,7 +3044,7 @@ pub(super) mod launcher_tests {
                 });
             });
             cx.run_until_parked();
-            let finished = |cx: &mut VisualTestContext| cx.debug_bounds("palette-activity");
+            let finished = |cx: &mut VisualTestContext| cx.debug_bounds("palette-activity-0");
             assert!(finished(&mut cx).is_some(), "{}: finished", machine.name);
 
             server
@@ -3280,7 +3280,7 @@ pub(super) mod launcher_tests {
                 })
             });
             cx.run_until_parked();
-            assert!(cx.debug_bounds("palette-activity").is_some(), "finished");
+            assert!(cx.debug_bounds("palette-activity-0").is_some(), "finished");
             // Past the workspace, "Open folder…", the machine and "a".
             cx.simulate_keystrokes("down down down down");
 
@@ -3300,7 +3300,7 @@ pub(super) mod launcher_tests {
             if own {
                 feed(vec![Incoming::Exited(Some(7))], &mut cx);
             }
-            assert!(cx.debug_bounds("palette-activity").is_none(), "it failed");
+            assert!(cx.debug_bounds("palette-activity-0").is_none(), "it failed");
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             let session = workspace.read_with(&cx, |ws, cx| {

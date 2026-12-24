@@ -77,7 +77,10 @@ impl PaletteView {
         let activity = row
             .workspace
             .and_then(|index| self.workspaces.iter().find(|w| w.index == index))
-            .and_then(|w| activity_badge(w.activity, cx));
+            .and_then(|w| {
+                let badge = activity_badge(w.activity, cx)?;
+                Some(badge.debug_selector(|| format!("palette-activity-{}", w.index)))
+            });
         h_flex()
             .id(("palette-row", i))
             .role(Role::ListBoxOption)
@@ -326,7 +329,6 @@ fn activity_badge(activity: Activity, cx: &App) -> Option<Div> {
     };
     Some(
         h_flex()
-            .debug_selector(|| "palette-activity".into())
             .flex_none()
             .gap_1()
             .text_xs()

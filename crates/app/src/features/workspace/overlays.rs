@@ -100,6 +100,7 @@ impl Workspace {
             .into_iter()
             .map(|index| (index, &self.spaces[index]))
             .map(|(index, space)| WorkspaceRow {
+                id: space.id,
                 index,
                 name: space.name.clone(),
                 tabs: space.tabs.len(),

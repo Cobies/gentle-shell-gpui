@@ -851,7 +851,7 @@ impl Workspace {
             // The tab order chosen in Configuration redraws the tab lists.
             cx.observe_global::<tab_order::Choice>(|_, cx| cx.notify()),
             // A machine removed from the list takes its workspaces along, and
-            // an agent listed as failed its "finished" mark.
+            // a listed failure clears the agent's "finished" mark.
             Self::follow_machines(cx),
             // A language chosen later is read again where the tab bar kept what
             // it last read (a title, a brief, the tab search's prompt): the

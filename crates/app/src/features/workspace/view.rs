@@ -1868,6 +1868,115 @@ done
         assert_eq!(wrong, [], "([strip, workspace, drawn] finished, red row)");
     }
 
+    /// Issue #586 (review): the workspaces change under an open switcher
+    /// (`gsd workspace` in a terminal, say),
+    /// then an agent fails. Only that agent's row loses its "finished": each
+    /// of the others keeps the one of the workspace it names.
+    #[gpui::test]
+    fn an_open_switcher_keeps_each_badge_on_its_workspace(cx: &mut TestAppContext) {
+        use super::super::render::tests::drawn_workspaces;
+        use crate::features::workspace::{Category, Overlay};
+        use gentle_core::backend::Backend;
+        use gentle_core::workspace_commands::Command;
+        use gpui_kit::{Context, Window};
+        if isolated(
+            "features::workspace::view::tests::an_open_switcher_keeps_each_badge_on_its_workspace",
+        ) {
+            return;
+        }
+        type Change = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+        let changes: [(&str, Change); 6] = [
+            ("nothing", |_, _, _| {}),
+            ("one above removed", |ws, window, cx| {
+                let (name, force) = ("a".into(), true);
+                ws.workspace_command(Command::Remove { name, force }, window, cx)
+                    .unwrap();
+            }),
+            ("the finished one removed", |ws, window, cx| {
+                ws.delete_workspace(2, window, cx)
+            }),
+            ("reordered", |ws, window, cx| {
+                ws.apply_workspace_order(&[2, 0, 1, 3, 4], window, cx)
+            }),
+            ("one added, one renamed", |ws, _, cx| {
+                ws.spaces.insert(1, Space::new("new".into(), ws.root()));
+                ws.rename_workspace(3, "renamed".into(), cx);
+            }),
+            ("two with one name", |ws, _, _| {
+                ws.spaces[1].name = ws.spaces[2].name.clone()
+            }),
+        ];
+        let mut wrong = Vec::new();
+        for (what, change) in changes {
+            // The third and the last finish a run unseen; the last fails.
+            let spaces = ["shown", "a", "b", "c", "d"]
+                .map(|name| Space::new(name.into(), std::env::temp_dir()));
+            let (workspace, mut cx) = drawn_workspaces(cx, spaces.into(), 0, 1280., 1.);
+            let agents = cx.update(|window, cx| {
+                cx.set_global(crate::features::session::InertTestBackend(
+                    Default::default(),
+                ));
+                workspace.update(cx, |ws, cx| {
+                    [2, 4].map(|space| {
+                        let root = ws.root();
+                        let pane = ws.new_agent_pane(root, None, None, false, window, cx);
+                        let agent = ws.panes[&pane].session.clone().unwrap();
+                        agent.update(cx, |agent, _| {
+                            agent.set_fork_backend(Backend::Command {
+                                prefix: vec!["elsewhere".into()],
+                            })
+                        });
+                        ws.spaces[space].tabs.push(Tab {
+                            id: space,
+                            pinned: false,
+                            state: TabState::Built {
+                                tree: PaneTree::Leaf(pane),
+                                focused: pane,
+                                zoomed: false,
+                            },
+                        });
+                        agent
+                    })
+                })
+            });
+            for agent in &agents {
+                feed(agent, [started(), settled(false)], &mut cx);
+            }
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.open_palette(Category::Workspaces, window, cx)
+                })
+            });
+            cx.run_until_parked();
+            let badges = |cx: &mut gpui_kit::VisualTestContext| -> Vec<usize> {
+                let selectors = [
+                    "palette-activity-0",
+                    "palette-activity-1",
+                    "palette-activity-2",
+                    "palette-activity-3",
+                    "palette-activity-4",
+                    "palette-activity-5",
+                ];
+                (0..selectors.len())
+                    .filter(|at| cx.debug_bounds(selectors[*at]).is_some())
+                    .collect()
+            };
+            assert_eq!(badges(&mut cx), [2, 4], "{what}: finished");
+
+            cx.update(|window, cx| workspace.update(cx, |ws, cx| change(ws, window, cx)));
+            cx.run_until_parked();
+            feed(&agents[1], [pi_rpc::Incoming::Exited(Some(7))], &mut cx);
+            workspace.read_with(&cx, |ws, _| {
+                assert!(matches!(ws.overlay, Some((Overlay::Palette(_), _))));
+            });
+            let is = badges(&mut cx);
+            if is != [2] {
+                wrong.push((what, is));
+            }
+        }
+        assert_eq!(wrong, [], "rows still finished");
+    }
+
     /// Issue #586 (review): the mark is the last finished run's, while its
     /// conversation is the one shown and until the pane is seen. Each row
     /// drives a covered agent (a real backend, answering from files) and says
