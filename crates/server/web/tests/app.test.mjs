@@ -7405,3 +7405,349 @@ test('question cards give way when the conversation column runs short', () => {
   assert.match(rule('.asks'), /flex: 0 1 auto/);
   assert.match(rule('.asks'), /overflow-y: auto/);
 });
+
+// ---------------------------------------------------------------------------
+// Files attached to a message
+
+const MB = 1024 * 1024;
+const doc = (name, size = 8, type = 'application/pdf') => ({ name, type, size });
+
+// A conversation whose `save_file` is answered by `save(command, n)`; `sent` has every
+// `save_file`, `prompt` and `steer`. A file reads as its name's bytes.
+async function filesOf(t, { working = false, save = (x, n) => answer({ success: true, data: { path: `/up/${n}/${x.name}` } }), message = () => answer({ success: true }), machine } = {}) {
+  app.useTexts(botCatalog);
+  globalThis.FileReader = class { readAsDataURL(file) { this.result = `data:${file.type};base64,${btoa(file.name)}`; queueMicrotask(() => this.onload()); } };
+  t.after(() => { delete globalThis.FileReader; });
+  const entry = { id: 's1', state: working ? 'working' : 'idle', title: 'Work', cwd: '/work/x' };
+  const env = conversationOf(t, entry, machine?.(entry));
+  env.stream.fire('snapshot', { messages: [], state: { isStreaming: working }, questions: [] });
+  await settle();
+  const sent = [];
+  let saves = 0;
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    const { command } = JSON.parse(options.body);
+    if (path !== 'api/command' || !['save_file', 'prompt', 'steer'].includes(command.type)) return answer({ success: true, data: {} });
+    sent.push(command);
+    return command.type === 'save_file' ? save(command, ++saves) : message(command);
+  });
+  const composer = classed(env.root, 'composer')[0];
+  const field = byTag(composer, 'TEXTAREA')[0];
+  const picker = byTag(env.root, 'INPUT').find((n) => n.getAttribute('type') === 'file');
+  return {
+    ...env, sent, field, picker,
+    act: classed(env.root, 'act')[0],
+    attach: async (...files) => {
+      for (const fn of picker.listeners.change) fn({ target: { files, value: '' } });
+      await settle();
+    },
+    submit: async (text = field.value) => {
+      field.value = text;
+      await composer.fire('submit');
+      await settle();
+    },
+    attached: () => byTag(classed(env.root, 'thumbs')[0], 'LI').map(textOf),
+    error: () => textOf(classed(composer, 'err')[0]),
+  };
+}
+const saveOf = (name) => ({ type: 'save_file', name, data: btoa(name) });
+
+test('any file is attached with its name, size and a remove button, and an image still travels as one', async (t) => {
+  const { root, picker, attach, attached, submit, act, sent } = await filesOf(t, { working: true });
+  assert.equal(picker.getAttribute('accept'), null, 'the clip takes any file');
+  assert.equal(act.getAttribute('aria-label'), 'Stop the agent');
+  // iOS and Android give many files no type, and some no name.
+  await attach(doc('report.pdf', 1536), doc('data', 12, ''), doc('', 3 * MB, ''), { name: 'shot.png', type: 'image/png', size: 8 });
+  assert.deepEqual(attached(), ['', 'report.pdf1.5 KB', 'data12 B', 'file3.0 MB']);
+  assert.equal(act.getAttribute('aria-label'), 'Send to the running agent', 'a file is something to send');
+  await buttonNamed(root, 'Remove file').click();
+  await submit('look');
+  assert.deepEqual(sent, [
+    saveOf('report.pdf'),
+    saveOf('data'),
+    { type: 'steer', message: 'look\n\nAttached files:\n- /up/1/report.pdf\n- /up/2/data', images: [pic('image/png', btoa('shot.png'))] },
+  ]);
+  assert.deepEqual(attached(), []);
+  assert.equal(act.getAttribute('aria-label'), 'Stop the agent');
+});
+
+test('pasted files are attached, and the text copied with one still pastes', async (t) => {
+  const { field, attached } = await filesOf(t);
+  const paste = async (text) => {
+    let kept = true;
+    await Promise.all(field.listeners.paste.map((fn) => fn({
+      clipboardData: { items: [{ kind: 'string', type: 'text/plain' }, { kind: 'file', type: '', getAsFile: () => doc('notes.zip') }], getData: () => text },
+      preventDefault() { kept = false; },
+    })));
+    await settle();
+    return kept;
+  };
+  assert.equal(await paste(''), false);
+  assert.equal(await paste('its text'), true);
+  assert.deepEqual(attached(), ['notes.zip8 B', 'notes.zip8 B']);
+});
+
+test('a message takes up to 15 MB of files: one past it is refused by name and the others stay', async (t) => {
+  const { attach, attached, error } = await filesOf(t);
+  await attach(doc('a.mov', 10 * MB), doc('b.mov', 5 * MB + 1), doc('c.mov', 5 * MB), { name: 'big.gif', type: 'image/gif', size: MB });
+  assert.deepEqual(attached(), ['', 'a.mov10.0 MB', 'c.mov5.0 MB']);
+  assert.match(error(), /b\.mov.*15 MB/);
+  assert.doesNotMatch(error(), /[ac]\.mov/);
+});
+
+test('files alone make a message of their block, and a command with a file is a message', async (t) => {
+  const { attach, submit, sent } = await filesOf(t);
+  await attach(doc('a.pdf'));
+  await submit('');
+  await attach(doc('b.pdf'));
+  await submit('/reload');
+  assert.deepEqual(sent.filter((x) => x.type !== 'save_file'), [
+    { type: 'prompt', message: 'Attached files:\n- /up/1/a.pdf' },
+    { type: 'prompt', message: '/reload\n\nAttached files:\n- /up/2/b.pdf' },
+  ]);
+});
+
+test('files added to a queued message being edited join the ones it names', async (t) => {
+  const { attach, submit, sent } = await filesOf(t);
+  await attach(doc('b.pdf'));
+  await submit('read\n\nAttached files:\n- C:\\up\\a.pdf');
+  assert.equal(sent.at(-1).message, 'read\n\nAttached files:\n- C:\\up\\a.pdf\n- /up/1/b.pdf');
+});
+
+test('queued messages with files joined with others or a draft keep one block, at the end', async (t) => {
+  const block = (...paths) => `Attached files:\n${paths.map((path) => `- ${path}`).join('\n')}`;
+  const queue = [`one\n\n${block('/up/a.pdf')}`, block('/up/b.pdf')];
+  const { root, stream, sent, field } = await queuedOf(t, { steering: queue }, (x) => (x.type === 'clear_queue' ? taken(queue) : answer({})));
+  field.value = 'my draft';
+  await buttonNamed(root, 'Edit queued message: one').click();
+  await settle();
+  assert.equal(field.value, `one\n\nmy draft\n\n${block('/up/a.pdf')}`);
+  stream.fire('record', { type: 'queue_update', steering: queue, followUp: [] });
+  await settle();
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { type: 'prompt', message: `one\n\n${block('/up/a.pdf', '/up/b.pdf')}` });
+});
+
+test('a failed send keeps the text and the files, and the next one saves only what is missing', async (t) => {
+  let broken = 'save';
+  const { attach, submit, attached, field, error, sent } = await filesOf(t, {
+    save: (x) => (broken === 'save' && x.name === 'b.pdf' ? answer({ success: false, error: 'the disk is full' }) : answer({ success: true, data: { path: `/up/${x.name}` } })),
+    message: () => (broken === 'send' ? refusal('the agent said no') : answer({ success: true })),
+  });
+  await attach(doc('a.pdf'), doc('b.pdf'));
+  const names = () => sent.splice(0).map((x) => x.name || x.type);
+  await submit('look');
+  assert.deepEqual(names(), ['a.pdf', 'b.pdf']);
+  assert.equal(error(), 'the disk is full');
+  broken = 'send';
+  await submit();
+  assert.deepEqual(names(), ['b.pdf', 'prompt']);
+  assert.equal(error(), 'the agent said no');
+  assert.equal(field.value, 'look');
+  assert.deepEqual(attached(), ['a.pdf8 B', 'b.pdf8 B']);
+  broken = '';
+  await submit();
+  assert.deepEqual(sent, [{ type: 'prompt', message: 'look\n\nAttached files:\n- /up/a.pdf\n- /up/b.pdf' }]);
+  assert.deepEqual([field.value, error(), attached()], ['', '', []]);
+});
+
+test('files attached while a send is on its way stay for the next message, with a 15 MB of their own', async (t) => {
+  const waiting = [];
+  const { attach, submit, attached, error, sent, stream } = await filesOf(t, {
+    working: true,
+    save: (x) => new Promise((resolve) => { waiting.push(() => resolve(answer({ success: true, data: { path: `/up/${x.name}` } }))); }),
+  });
+  await attach(doc('a.mov', 10 * MB));
+  const sending = submit('one');
+  await settle();
+  await attach(doc('b.mov', 10 * MB));
+  assert.equal(error(), '');
+  // The turn ended meanwhile: a steer would wait for one that isn't running.
+  stream.fire('record', { type: 'agent_end', messages: [] });
+  waiting.shift()();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.at(-1), { type: 'prompt', message: 'one\n\nAttached files:\n- /up/a.mov' });
+  assert.deepEqual(attached(), ['b.mov10.0 MB']);
+});
+
+test('leaving the screen while its files are saved still sends the message, steering a turn that runs', async (t) => {
+  let saved;
+  const { attach, submit, sent, view } = await filesOf(t, {
+    working: true,
+    machine: (entry) => studio([{ ...entry, state: 'idle' }]),
+    save: (x) => new Promise((resolve) => { saved = () => resolve(answer({ success: true, data: { path: `/up/${x.name}` } })); }),
+  });
+  await attach(doc('a.mov'));
+  const sending = submit('one');
+  await settle();
+  view.leave();
+  saved();
+  await sending;
+  // Nobody tells a page that left whether a turn runs: Pi decides.
+  assert.deepEqual(sent.at(-1), { type: 'prompt', streamingBehavior: 'steer', message: 'one\n\nAttached files:\n- /up/a.mov' });
+});
+
+test('a file removed while the message is on its way is not in it, and those left say they are being sent', async (t) => {
+  const waiting = [];
+  const { root, attach, submit, attached, sent } = await filesOf(t, {
+    save: (x) => new Promise((resolve) => { waiting.push(() => resolve(answer({ success: true, data: { path: `/up/${x.name}` } }))); }),
+  });
+  await attach(doc('a.pdf'), doc('b.pdf'), doc('c.pdf'));
+  const sending = submit('look');
+  await settle();
+  assert.deepEqual(attached(), ['a.pdfSending…', 'b.pdfSending…', 'c.pdfSending…']);
+  await buttonNamed(root, 'Remove a.pdf').click();
+  await buttonNamed(root, 'Remove b.pdf').click();
+  waiting.shift()();
+  await settle();
+  waiting.shift()();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.map((x) => x.name || x.message), ['a.pdf', 'c.pdf', 'look\n\nAttached files:\n- /up/c.pdf']);
+});
+
+test('a file removed while it was being saved does not stop the message when that fails', async (t) => {
+  let fail;
+  const { root, attach, submit, sent, error } = await filesOf(t, { save: () => new Promise((resolve) => { fail = () => resolve(refusal('the disk is full')); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('look');
+  await settle();
+  await buttonNamed(root, 'Remove a.pdf').click();
+  fail();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.at(-1), { type: 'prompt', message: 'look' });
+  assert.equal(error(), '');
+});
+
+test('a message refused after leaving waits for the next visit with the files it had saved', async (t) => {
+  let refuse;
+  const { root, view, attach, submit } = await filesOf(t, { message: () => new Promise((resolve) => { refuse = () => resolve(refusal('no')); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('look');
+  await settle();
+  view.leave();
+  refuse();
+  await sending;
+  await settle();
+  const visit = app.conversation('m', 's1');
+  const { value } = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
+  visit.leave();
+  assert.equal(value, 'look\n\nAttached files:\n- /up/1/a.pdf');
+});
+
+test('files already saved wait with the text when a send fails after leaving, without one removed', async (t) => {
+  let fail;
+  const { root, view, attach, submit } = await filesOf(t, {
+    save: (x) => (x.name === 'c.pdf' ? new Promise((resolve) => { fail = () => resolve(refusal('no')); }) : answer({ success: true, data: { path: `/up/${x.name}` } })),
+  });
+  await attach(doc('a.pdf'), doc('b.pdf'), doc('c.pdf'));
+  const sending = submit('look');
+  await settle();
+  await buttonNamed(root, 'Remove a.pdf').click();
+  view.leave();
+  assert.equal(app.state.unsent.size, 0, 'on its way');
+  fail();
+  await sending;
+  await settle();
+  assert.deepEqual(app.state.unsent.get('m\ns1'), ['look\n\nAttached files:\n- /up/b.pdf']);
+});
+
+test('files saved for a message that was refused wait with its text when the screen is left later', async (t) => {
+  const { root, view, attach, submit } = await filesOf(t, { message: () => refusal('no') });
+  await attach(doc('a.pdf'));
+  await submit('look');
+  view.leave();
+  const visit = app.conversation('m', 's1');
+  const { value } = byTag(classed(root, 'composer')[0], 'TEXTAREA')[0];
+  visit.leave();
+  assert.equal(value, 'look\n\nAttached files:\n- /up/1/a.pdf');
+});
+
+test('a message left with nothing once its files are removed is not sent', async (t) => {
+  let saved;
+  const { root, attach, submit, sent } = await filesOf(t, { save: () => new Promise((resolve) => { saved = () => resolve(answer({ success: true, data: { path: '/up/a' } })); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('');
+  await settle();
+  await buttonNamed(root, 'Remove a.pdf').click();
+  saved();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.map((x) => x.type), ['save_file']);
+});
+
+test('attaching more while a send fails keeps the reason it failed', async (t) => {
+  let fail;
+  const { attach, submit, error } = await filesOf(t, { save: () => new Promise((resolve) => { fail = () => resolve(refusal('the disk is full')); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('look');
+  await settle();
+  let read;
+  globalThis.FileReader = class { readAsDataURL() { this.result = 'data:image/png;base64,AA=='; read = () => this.onload(); } };
+  await attach({ name: 'p.png', type: 'image/png', size: 8 });
+  fail();
+  await sending;
+  await settle();
+  read();
+  await settle();
+  assert.equal(error(), 'the disk is full');
+});
+
+test('the files of a send that failed and those added meanwhile are not sent together past 15 MB', async (t) => {
+  let fail;
+  const { attach, submit, attached, error, sent } = await filesOf(t, { save: () => new Promise((resolve) => { fail = () => resolve(refusal('no')); }) });
+  await attach(doc('a.mov', 10 * MB));
+  const sending = submit('one');
+  await settle();
+  await attach(doc('b.mov', 10 * MB));
+  fail();
+  await sending;
+  await settle();
+  sent.length = 0;
+  await submit();
+  assert.deepEqual(sent, []);
+  assert.match(error(), /b\.mov.*15 MB/);
+  assert.equal(attached().length, 2);
+});
+
+test('a machine whose server is too old to take files says to update it', async (t) => {
+  const { attach, submit, attached, error, field } = await filesOf(t, { save: () => answer({ type: 'response', success: false, error: 'Unknown command: save_file' }) });
+  await attach(doc('a.pdf'));
+  await submit('look');
+  assert.match(error(), /Update .*server/);
+  assert.doesNotMatch(error(), /Unknown command/);
+  assert.deepEqual([field.value, attached()], ['look', ['a.pdf8 B']]);
+});
+
+test('a sent message shows its text and the names of its files, each with its whole path', async (t) => {
+  const env = await filesOf(t);
+  const { root, stream } = env;
+  const note = '[Image: original 4000x3000, displayed at 2000x1500. Multiply coordinates by 2.00 to map to original image.]';
+  const block = 'Attached files:\n- /up/s1/a b.pdf\n- C:\\up\\s1\\c.txt\n- src/main.rs';
+  const shown = async (content) => {
+    stream.fire('snapshot', { messages: [{ role: 'user', content }], state: { isStreaming: false }, questions: [] });
+    await settle();
+    const prompt = classed(root, 'prompt-body')[0];
+    return [prompt.children[0].textContent, classed(prompt, 'sent-file').map(textOf)];
+  };
+  const names = ['a b.pdf', 'c.txt', 'main.rs'];
+  assert.deepEqual(await shown(`look\n\n${block}`), ['look', names]);
+  assert.deepEqual(await shown(block), ['', names]);
+  assert.deepEqual(await shown([{ type: 'text', text: `look\n\n${block}\n${note}` }, pic()]), ['look', names]);
+  // Only a block of its own, at the end, is one.
+  for (const text of ['look\nAttached files:\n- a', 'Attached files:\n- a\n\nand then', 'Attached files:', `look\n${note}`]) {
+    assert.deepEqual(await shown(text), [text, []]);
+  }
+  await shown(block);
+  const second = classed(root, 'sent-file')[1];
+  assert.equal(second.getAttribute('title'), 'C:\\up\\s1\\c.txt');
+  await second.click();
+  assert.match(textOf(sheetBodyOf(env)), /C:\\up\\s1\\c\.txt/);
+});
+
+test('a queued message of files alone is listed by their names', async (t) => {
+  const { rows } = await queuedOf(t, { steering: ['Attached files:\n- /up/a.pdf\n- /up/b.pdf'] });
+  assert.deepEqual(rows(), ['a.pdf, b.pdfEdit']);
+});
