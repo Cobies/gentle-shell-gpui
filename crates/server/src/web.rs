@@ -22,7 +22,9 @@
 //!   those, the snapshot has `historyBefore`, where to read them from.
 //! - `POST /api/command` `{machine,session,command}`: the Pi response, or
 //!   that machine's own for `{"type":"get_earlier_history","before":…}`:
-//!   `{messages,historyBefore}`, the page before that place.
+//!   `{messages,historyBefore}`, the page before that place, and for
+//!   `{"type":"save_file","name":…,"data":<base64>}`: `{path}`, where it kept
+//!   the file for the agent ([`crate::uploads`]).
 //! - `POST /api/answer` `{machine,session,id,value|confirmed|cancelled}`:
 //!   `{ok:true}`, or `{error}`.
 //! - `GET /api/browse?machine=<id>&path=<path>`: the server's `folder`.

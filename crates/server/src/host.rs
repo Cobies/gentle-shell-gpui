@@ -1448,7 +1448,16 @@ impl Server {
                 }
             }
         }
-        self.state.lock().unwrap().persist(&self.saved_path());
+        let known: Vec<String> = {
+            let state = self.state.lock().unwrap();
+            state.persist(&self.saved_path());
+            let listed = state.sessions.iter().map(|session| session.id.clone());
+            let parked = state.parked_bots.iter().map(|(saved, _)| saved.id.clone());
+            listed.chain(parked).collect()
+        };
+        // Those of sessions closed while a file couldn't be deleted, or
+        // that weren't brought back.
+        crate::uploads::sweep(&self.paths.dir, |id| known.iter().any(|known| known == id));
     }
 
     /// List the saved session `entry` without starting its agent: it was
@@ -2661,6 +2670,35 @@ impl Server {
                 };
                 Ok(Some(wire::response(&session, &id, record)))
             }
+            // A file for the agent to read by path: kept here without
+            // asking or waking it, on a thread of its own.
+            DeviceMessage::Request {
+                session,
+                id,
+                command,
+            } if command["type"] == "save_file" => {
+                {
+                    let mut state = self.state.lock().unwrap();
+                    state.attachment(number, &session).ok_or(NOT_ATTACHED)?;
+                    state.session(&session).ok_or(NO_SESSION)?;
+                }
+                let server = self.clone();
+                self.answer_apart(number, "save-file", move |_| {
+                    let saved = crate::uploads::save(&server.paths.dir, &session, &command);
+                    // Closed while it was written.
+                    server.drop_uploads(&session);
+                    let record = match saved {
+                        Ok(path) => json!({"type":"response","command":command["type"],
+                            "success":true,"data":{"path":path}}),
+                        Err(error) => {
+                            json!({"type":"response","command":command["type"],"success":false,"error":error})
+                        }
+                    };
+                    wire::response(&session, &id, record)
+                })
+                .map(|()| None)
+                .map_err(|error| Refusal::from(format!("could not save the file: {error}")))
+            }
             DeviceMessage::Request {
                 session,
                 id,
@@ -3553,6 +3591,18 @@ impl Server {
         Ok(())
     }
 
+    /// Delete the files sent to session `id`, unless the server still has it:
+    /// one that is stopping took it off the list to bring it back.
+    fn drop_uploads(&self, id: &str) {
+        let kept = {
+            let mut state = self.state.lock().unwrap();
+            state.stopping || state.session(id).is_some()
+        };
+        if !kept {
+            crate::uploads::forget(&self.paths.dir, id);
+        }
+    }
+
     /// Unlist session `id`, which has no agent left to stop, and let go of
     /// every client that follows it, as the exit of a running one does.
     fn unlist(&self, id: &str) {
@@ -3595,6 +3645,7 @@ impl Server {
                 &stderr,
             ));
         }
+        self.drop_uploads(id);
     }
 
     /// Start an agent in `cwd` (`~` is this account's home), by `launch`
@@ -4280,6 +4331,8 @@ impl Server {
             }
         }
         state.announce();
+        drop(state);
+        self.drop_uploads(id);
     }
 
     /// Client `number` stops following `session`, which runs on.
