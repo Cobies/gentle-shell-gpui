@@ -750,6 +750,9 @@ test('leaving the field, even pinch-zoomed, or turning upright brings the header
 test('with the composer at the top the header, strip and task pill yield, and a sheet opens from the top', () => {
   assert.match(rule('html.blind .composer'), /order: -2/);
   assert.match(rule('html.blind .asks:focus-within'), /order: -3/);
+  // The question answered there scrolls inside what the keyboard leaves in sight.
+  assert.match(rule('html.blind .asks:focus-within'), /max-height: 110px/);
+  assert.equal(rule('html.blind .asks.answering'), rule('html.blind .asks:focus-within'));
   for (const near of ['html.blind .asks', 'html.blind .stopwrap', 'html.blind .queued']) assert.match(rule(near), /order: -1/, near);
   for (const hidden of ['html.blind .convhead', 'html.blind .strip', 'html.blind .todo-pill']) assert.match(rule(hidden), /display: none/, hidden);
   assert.match(rule('html.blind .sheet-back'), /align-items: flex-start/);
@@ -987,6 +990,22 @@ test('on its side the composer stays at the top until the first finger takes the
   assert.equal(env.blind(), true, 'nothing moves under the tap');
   env.wait(1);
   assert.deepEqual([env.log, env.blind()], [TAKEN, false], 'the composer back at the bottom');
+});
+
+test('on its side the question being answered stays put while the first finger takes the bar away', () => {
+  const env = screenshotViewport({ width: 956, height: 440 });
+  const marks = new Set();
+  const card = { classList: { add: (name) => marks.add(name), remove: (name) => marks.delete(name) } };
+  const field = env.field('INPUT', 'text');
+  field.closest = (selector) => (selector === '.asks' ? card : null);
+  env.focus(field);
+  env.reads(956, 372);
+  screenshot(env, 956, 440);
+  assert.deepEqual([...marks], []);
+  finger(env, {});
+  assert.deepEqual([...marks], ['answering'], 'the focus left it, its place did not');
+  env.wait(350);
+  assert.deepEqual([[...marks], env.blind()], [[], false]);
 });
 
 test('the bar outlives a turn: the composer above it upright, and a tap on it brings the keyboard', () => {
@@ -1473,6 +1492,8 @@ test('under html.tight only the composer takes height in an empty conversation c
   assert.match(rule('.queued'), /padding: 0 /);
   assert.equal(rule('html.short .queued:empty'), ' padding-bottom: 0 ');
   assert.equal(rule('html.short .queued'), '', 'queued messages keep their room');
+  // But not in the ~66 px where only the composer fits: they come back with the field left.
+  for (const hidden of ['html.tight .queued', 'html.tight .stopwrap']) assert.equal(rule(hidden), ' display: none ', hidden);
   // The shell's bottom padding (the home indicator's gap) goes: the keyboard covers it.
   assert.equal(rule('html.short .app'), ' padding-bottom: 0 ');
   // The other siblings add nothing while empty or hidden: the end card and the
@@ -4840,6 +4861,19 @@ test('turning upright to on its side keeps the same line of the same message at 
   const kept = tx.scrollTop;
   await reset();
   assert.equal(tx.scrollTop, kept, 'a reset while it settles goes back to the same place');
+});
+
+test('an image that loads in the message at the bottom does not move the place kept for a turn', async (t) => {
+  const { tx, kids, cut, scrollTo, rotate } = await wrappingTranscript(t);
+  await scrollTo(1300);
+  kids[4].chars *= 2;
+  await tx.fire('load');
+  const before = cut();
+  assert.equal(before.kid, kids[4]);
+  rotate(844, 300);
+  const after = cut();
+  assert.equal(after.kid, kids[4]);
+  assert.ok(Math.abs(after.frac - before.frac) <= 0.5 / after.height, `as far into it: ${after.frac} vs ${before.frac}`);
 });
 
 test('turning on its side to upright keeps the same line of the same message at the bottom of the box', async (t) => {

@@ -68,10 +68,10 @@ html.keyboard .sheet { max-height: 100%; padding-bottom: 0 }
 /* On its side an installed iPhone's keyboard is not fitted and leaves only the
    top of the page in sight (html.blind, set by fitKeyboard while a field is
    being edited): the composer leads the conversation, a question being
-   answered above it, the other questions, the stop error and the queue right
+   answered above it and no taller than what every phone keeps in sight there, the other questions, the stop error and the queue right
    under it; the header, the working strip and the task pill step aside. A
    sheet opens from the top, so its header and field stay in sight. */
-html.blind .asks:focus-within { order: -3 }
+html.blind .asks:focus-within, html.blind .asks.answering { order: -3; max-height: 110px }
 html.blind .composer { order: -2 }
 html.blind .asks, html.blind .stopwrap, html.blind .queued { order: -1 }
 html.blind .convhead, html.blind .strip, html.blind .todo-pill { display: none }
@@ -89,13 +89,13 @@ html.short .queued:empty { padding-bottom: 0 }
 /* Under a very short visible area (html.tight, set with html.short: Android
    Chrome on its side keeps ~66 px) the composer is one row, 54 px tall: the
    message, one line that scrolls inside itself (max-height caps the height
-   the composer sets as it grows), and Send. Attach, the bar of options and the
-   images come back when the field is left. */
+   the composer sets as it grows), and Send. Attach, the bar of options, the
+   images, the queue and the stop error come back when the field is left. */
 html.tight .composer { padding-top: 2px; padding-bottom: 2px }
 html.tight .composer .box { flex-direction: row; align-items: center }
 html.tight .composer textarea { max-height: 44px; padding: 10px var(--inset) }
 html.tight .composer .ft { flex: none; padding: 2px }
-html.tight .composer .thumbs, html.tight .composer .attach, html.tight .composer .cbar, html.tight .composer .more { display: none }
+html.tight .queued, html.tight .stopwrap, html.tight .composer .thumbs, html.tight .composer .attach, html.tight .composer .cbar, html.tight .composer .more { display: none }
 /* At that size the transcript's own vertical padding (6 + 12 px) would push
    the one-row composer under the keyboard: the composer ends at the bottom. */
 html.tight .tx { padding-top: 0; padding-bottom: 0 }

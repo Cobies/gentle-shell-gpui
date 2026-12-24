@@ -2724,6 +2724,10 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     c.stick = gap < 80;
     nearTop();
   });
+  // An image that loads makes its message taller, with no scroll to say so.
+  tx.addEventListener('load', () => {
+    if (!c.stick && boxed()) measure();
+  }, true);
   // A question card, the keyboard or the composer growing resizes the transcript.
   const resized = new ResizeObserver(() => {
     resizedAt = Date.now();
@@ -5487,6 +5491,7 @@ export function fitKeyboard(win = globalThis.window) {
     if (!bar) return;
     gone = false;
     before = 0;
+    const asked = doc.activeElement?.closest?.('.asks');
     const helper = doc.createElement('input');
     helper.setAttribute('inputmode', 'none');
     helper.setAttribute('tabindex', '-1');
@@ -5496,11 +5501,14 @@ export function fitKeyboard(win = globalThis.window) {
       // Still under way while the focus leaves: no wait for another click.
       helper.blur();
       helper.remove();
+      asked?.classList.remove('answering');
       mended = null;
       fit();
     };
     mended = end;
     doc.body.append(helper);
+    // The question being answered loses the focus, not its place under the tap.
+    asked?.classList.add('answering');
     helper.focus({ preventScroll: true });
     win.setTimeout(end, MEND_WAIT);
   };
