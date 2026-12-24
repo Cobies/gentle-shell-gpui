@@ -104,8 +104,9 @@ fn reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end();
     let stem = stem.to_ascii_uppercase();
     let numbered = |device| {
-        stem.strip_prefix(device)
-            .is_some_and(|port| matches!(port.as_bytes(), [b'1'..=b'9']))
+        stem.strip_prefix(device).is_some_and(|port| {
+            matches!(port, "¹" | "²" | "³") || matches!(port.as_bytes(), [b'1'..=b'9'])
+        })
     };
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
 }
@@ -205,6 +206,8 @@ mod tests {
             ("..\\..\\win.ini", "win.ini"),
             ("report\n- /etc/passwd", "passwd"),
             ("a:b", "a_b"),
+            ("COM¹.txt", "_COM¹.txt"),
+            ("lpt³", "_lpt³"),
         ] {
             assert_eq!(safe_name(given), kept, "{given:?}");
         }
