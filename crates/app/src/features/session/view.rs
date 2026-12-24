@@ -346,7 +346,9 @@ impl SessionView {
         // A new step joins the run before it, and a turn that starts or
         // settles changes the last one: restate every run from the one
         // around the first change (earlier items can sit in it) on.
-        if self.list.set_running(self.transcript.running) || dirty.is_some() {
+        // Older pages on screen hold nothing the turn is working on.
+        let running = self.transcript.running && !self.history.is_detached();
+        if self.list.set_running(running) || dirty.is_some() {
             let items = &self.transcript.items;
             let len = items.len();
             let from = dirty.map_or(len, |dirty| dirty.from);
