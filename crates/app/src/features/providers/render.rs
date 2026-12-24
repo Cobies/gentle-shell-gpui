@@ -130,7 +130,7 @@ impl Render for ProvidersView {
             } else {
                 "/login"
             };
-            let message = if self.mode == Mode::Manage {
+            let message = if self.terminal_there {
                 format!(
                     "{} {label}{} {label}{}",
                     language::text(cx, "providers.remote.agents_run_on"),
@@ -153,9 +153,7 @@ impl Render for ProvidersView {
             v_flex()
                 .gap_3()
                 .child(notice(IconName::SquareTerminal, ui::accent(), message))
-                // The existing terminal launcher uses the current saved backend.
-                // A slash command may concern an older, differently bound agent.
-                .when(self.mode == Mode::Manage, |d| {
+                .when(self.terminal_there, |d| {
                     d.child(
                         h_flex().child(
                             ActionButton::new("providers-remote-login")
