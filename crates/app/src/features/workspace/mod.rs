@@ -225,7 +225,8 @@ struct Pane {
     /// An agent waits on a dialog only you can answer.
     needs_you: bool,
     /// The agent's last finished run is of the conversation shown and isn't
-    /// `seen_run` (issue #586): worked out on each read, never kept.
+    /// `seen_run` (issue #586), and its own process didn't fail since. Worked
+    /// out anew on each `sync_chrome`, like the rest here.
     done_unseen: bool,
     /// The last finished run (`SessionView::last_finished`) seen here: the
     /// window stores it while drawing the pane. `None` until the first read,
@@ -275,7 +276,9 @@ impl Pane {
         let done_unseen = self.session.as_ref().is_some_and(|s| {
             let s = s.read(cx);
             let (run, finished_in) = s.last_finished();
-            *self.seen_run.get_or_insert(run) != run && finished_in == s.conversation()
+            *self.seen_run.get_or_insert(run) != run
+                && finished_in == s.conversation()
+                && !s.own_agent_failed()
         });
         let changed = title != self.title
             || running != self.running

@@ -14,6 +14,7 @@ use gpui_kit::*;
 use serde_json::json;
 
 use super::SessionView;
+use super::state::BackendStatus;
 use gentle_core::hibernation::Sleep;
 
 impl SessionView {
@@ -42,6 +43,19 @@ impl SessionView {
     pub(crate) fn listed_failed(&self, cx: &App) -> bool {
         self.served_session()
             .is_some_and(|(machine, session)| crate::features::remote::failed(machine, session, cx))
+    }
+
+    /// Whether the tab's own agent process stopped, failing, or couldn't
+    /// start. An exit with 0 is no failure, as for a server. Never for a
+    /// server's session: its server says ([`Self::listed_failed`]), not the
+    /// link to it.
+    pub(crate) fn own_agent_failed(&self) -> bool {
+        self.served_session().is_none()
+            && match self.backend.status {
+                BackendStatus::Exited(code) => code != Some(0),
+                BackendStatus::Failed(_) | BackendStatus::FolderMissing => true,
+                BackendStatus::Starting | BackendStatus::Ready(_) => false,
+            }
     }
 
     /// Take what the server last listed of the session: asleep, or awake.

@@ -41,7 +41,8 @@ pub(super) struct TabEntry {
     pub needs_you: bool,
     /// A run ended in a pane nobody has seen since (issue #586).
     pub done_unseen: bool,
-    /// This machine's server lists one of its agents as stopped, failing.
+    /// The server of one of its agents, this machine's or another's, lists it
+    /// as stopped, failing.
     pub failed: bool,
     /// One of the tab's server sessions is listed asleep.
     pub asleep: bool,

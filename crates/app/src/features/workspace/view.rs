@@ -1551,6 +1551,14 @@ pub(super) mod tests {
         let marked = |cx: &mut gpui_kit::VisualTestContext| {
             workspace.read_with(cx, |ws, _| ws.panes[&agent].done_unseen)
         };
+        feed(&session, [started()], &mut cx);
+        feed(&session, [settled(false)], &mut cx);
+        assert!(marked(&mut cx), "a run that settled finished");
+
+        // By the count, not the mark: a dead agent's is hidden anyway.
+        let finished = |cx: &mut gpui_kit::VisualTestContext| {
+            session.read_with(cx, |session, _| session.last_finished().0)
+        };
         let died = || pi_rpc::Incoming::Exited(Some(1));
         let mut wrong = Vec::new();
         for (what, end) in [
@@ -1558,6 +1566,7 @@ pub(super) mod tests {
             ("died", died),
         ] {
             for one_batch in [true, false] {
+                let before = finished(&mut cx);
                 if one_batch {
                     feed(&session, [started(), end()], &mut cx);
                 } else {
@@ -1565,19 +1574,126 @@ pub(super) mod tests {
                     workspace.read_with(&cx, |ws, _| assert!(ws.panes[&agent].running));
                     feed(&session, [end()], &mut cx);
                 }
-                if marked(&mut cx) {
+                if finished(&mut cx) != before {
                     wrong.push((what, one_batch));
-                    workspace.update(&mut cx, |ws, _| {
-                        ws.panes.get_mut(&agent).unwrap().done_unseen = false
-                    });
                 }
             }
         }
-        assert_eq!(wrong, [], "marked (what, in one batch) without finishing");
+        assert_eq!(wrong, [], "(what, in one batch) counted as finished");
+    }
 
-        feed(&session, [started()], &mut cx);
-        feed(&session, [settled(false)], &mut cx);
-        assert!(marked(&mut cx), "a run that settled finished");
+    /// Issue #586 (review): an agent with a process of its own that finished
+    /// unseen shows no success once that process stopped, failing, or
+    /// couldn't start again: neither its tab, its row nor its workspace,
+    /// by itself (no title poll here). An exit with 0 is no failure, as for
+    /// a server; a session its server runs goes by the
+    /// server's list, not by what happens to the link to it.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn an_agent_that_failed_shows_no_success(cx: &mut TestAppContext) {
+        use super::super::render::tests::drawn_workspace;
+        use gentle_core::tab_attention::TabStatus;
+        use pi_rpc::Incoming;
+        if isolated("features::workspace::view::tests::an_agent_that_failed_shows_no_success") {
+            return;
+        }
+        cx.executor().allow_parking();
+        let mut wrong = Vec::new();
+        for (what, served, event) in [
+            ("exited 0", false, Some(Incoming::Exited(Some(0)))),
+            ("exited 7", false, Some(Incoming::Exited(Some(7)))),
+            ("exited, code unknown", false, Some(Incoming::Exited(None))),
+            ("cannot start", false, None),
+            ("folder missing", false, None),
+            (
+                "served, reconnecting",
+                true,
+                Some(Incoming::Event(
+                    serde_json::json!({"type": pi_rpc::remote::RECONNECTING}),
+                )),
+            ),
+            (
+                "served, no longer followed",
+                true,
+                Some(Incoming::Exited(None)),
+            ),
+        ] {
+            let dir = crate::TestDir::new();
+            let cwd = dir.0.join("app");
+            std::fs::create_dir(&cwd).unwrap();
+            let (workspace, mut cx) =
+                drawn_workspace(cx, Space::new("app".into(), cwd.clone()), 1280., 1.);
+            let (agent, session) = cx.update(|window, cx| {
+                cx.set_global(crate::features::session::InertTestBackend(
+                    Default::default(),
+                ));
+                cx.set_global(PaneFactories {
+                    terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                        kind: PaneKind::Terminal,
+                        view: cx.new(|_| Invisible).into(),
+                        focus: cx.focus_handle(),
+                        title: Rc::new(|_| "Terminal".into()),
+                        unsaved: None,
+                    })),
+                    ..Default::default()
+                });
+                workspace.update(cx, |ws, cx| {
+                    let agent = ws.new_agent_pane(cwd.clone(), None, None, false, window, cx);
+                    let session = ws.panes[&agent].session.clone().unwrap();
+                    session.update(cx, |session, _| {
+                        session.set_fork_backend(gentle_core::backend::Backend::Command {
+                            prefix: vec![dir.0.join("no-such-launcher").display().to_string()],
+                        });
+                        session.follow_served(served.then(|| "s".into()));
+                    });
+                    ws.push_pane_tab(agent, window, cx);
+                    ws.open_tab(PaneKind::Terminal, cwd.clone(), None, None, window, cx);
+                    ws.set_tab_layout(TabLayout::Vertical, cx);
+                    (agent, session)
+                })
+            });
+            feed(&session, [started(), settled(false)], &mut cx);
+            let shown = |cx: &mut gpui_kit::VisualTestContext| {
+                let drawn = cx.debug_bounds("agent-status-done").is_some();
+                workspace.read_with(cx, |ws, cx| {
+                    let space = &ws.spaces[0];
+                    let tab = space.tabs.iter().find(|tab| tab.focused() == Some(agent));
+                    let rows = ws.sidebar_tabs(0, cx);
+                    let row = rows.iter().find(|row| row.pane == Some(agent)).unwrap();
+                    assert!(!row.failed, "no red dot of its own");
+                    [
+                        ws.strip_status(tab.unwrap(), cx) == Some(TabStatus::DoneUnseen),
+                        row.done_unseen,
+                        ws.space_activity(space, cx).done == 1,
+                        drawn,
+                    ]
+                })
+            };
+            assert_eq!(shown(&mut cx), [true; 4], "{what}: finished unseen");
+
+            if let Some(event) = event {
+                feed(&session, [event], &mut cx);
+            } else {
+                if what == "folder missing" {
+                    std::fs::rename(&cwd, dir.0.join("moved")).unwrap();
+                }
+                cx.update(|window, cx| {
+                    cx.remove_global::<crate::features::session::InertTestBackend>();
+                    session.update(cx, |session, cx| session.restart_for_update(window, cx))
+                });
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !session.read_with(&cx, |session, _| session.backend_settled()) {
+                    assert!(std::time::Instant::now() < deadline, "{what}: starting");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    cx.run_until_parked();
+                }
+            }
+            let is = shown(&mut cx);
+            if is != [served || what == "exited 0"; 4] {
+                wrong.push((what, is));
+            }
+        }
+        assert_eq!(wrong, [], "[strip, row, workspace, drawn] finished");
     }
 
     /// Issue #586 (review): the mark is the last finished run's, while its
@@ -1924,7 +2040,8 @@ done"#;
         // Before the failed answer of the `/new`, which is then dropped.
         agent.feed([pi_rpc::Incoming::Exited(Some(1))]);
         let what = "8. the backend exits with a /new pending";
-        rows.push((what, agent.shown(), (true, 0)));
+        // No success while it is down, but still the same conversation.
+        rows.push((what, agent.shown(), (false, 0)));
         reached.push((what, agent.reach()));
         agent.session.update_in(&mut agent.cx, |view, window, cx| {
             view.restart_for_update(window, cx)
