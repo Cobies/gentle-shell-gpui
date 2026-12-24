@@ -30,7 +30,7 @@ impl SessionView {
     /// Apply a batch of backend messages in order, then sync the view and
     /// repaint at once (tests feed batches this way).
     #[cfg(test)]
-    pub(super) fn handle_batch(
+    pub(crate) fn handle_batch(
         &mut self,
         batch: impl IntoIterator<Item = Incoming>,
         window: &mut Window,
@@ -85,6 +85,7 @@ impl SessionView {
             }
             Incoming::Exited(code) => {
                 self.backend.status = BackendStatus::Exited(code);
+                self.identity.backend_gone();
                 self.usage.compacting = false;
                 self.transcript.interrupt();
                 self.extension.dialogs.clear();
@@ -269,6 +270,7 @@ impl SessionView {
             self.refresh_stats(cx);
             // A stopped turn needs no alert: the user just stopped it.
             if event["aborted"] != true {
+                self.identity.finished();
                 cx.emit(SessionEvent::Activity);
                 let active = window.is_window_active();
                 crate::features::alerts::fire(
