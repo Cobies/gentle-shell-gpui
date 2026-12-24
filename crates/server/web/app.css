@@ -511,6 +511,11 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 /* The agent's words: plain, no bullet; the structure is the markdown's own. */
 .say { line-height: 1.55; padding: var(--gutter) var(--gutter) 0; min-width: 0 }
 .say > div { display: grid; gap: var(--gap); min-width: 0 }
+.say > .thought + .thought, .say > .thought + .md, .say > .md + .thought { margin-top: var(--gap) }
+/* What the agent thinks or says between its tools: quieter than an answer. */
+.thought { display: grid; gap: 2px; width: 100%; min-height: 44px; min-width: 0; color: var(--muted); line-height: 1.5 }
+.thought-text { white-space: pre-wrap; overflow-wrap: anywhere }
+.thought[aria-expanded=false] .thought-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden }
 .say p { white-space: pre-wrap; overflow-wrap: anywhere }
 .say code { background: var(--well); border-radius: var(--small-radius); padding: 0 4px; font-size: .9em; overflow-wrap: break-word }
 .say pre { margin: 0; padding: var(--inset); border-radius: var(--row-radius); background: var(--well); font: var(--tab-size)/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
