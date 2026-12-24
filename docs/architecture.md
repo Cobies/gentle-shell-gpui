@@ -199,10 +199,13 @@ profiles/
 ├── files.rs        # atomic writes, profiles.json, models.json, settings.json, loading
 ├── pins.rs         # repository pins (files and Git worktree)
 ├── apply.rs        # route materialization, orchestrator and Make default
-├── draft.rs        # draft edits (model, effort, tier)
+├── library.rs      # the list's own state: maker, folds, focus and keyboard
+├── draft.rs        # draft edits (model, effort, Fast) of an agent, a job or all
+├── parked.rs       # unsaved edits kept when the screen goes without asking
 ├── actions.rs      # store actions and exit, name and delete flows
 ├── tests.rs        # file effect tests
-└── view.rs, view/  # Render; cells, table, profile_list, confirm, footer
+├── view_tests.rs   # layout, keyboard and unsaved edits, drawn
+└── view.rs, view/  # Render; profile_list, editor, cells, model_menu, more_menu, confirm, footer
 
 usage/mod.rs         # UsageView, state, refreshes and public API
 usage/

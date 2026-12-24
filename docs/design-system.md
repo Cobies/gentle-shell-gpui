@@ -219,7 +219,7 @@ Recurring sizes:
 | Fields | `field` is 34 px tall; 30 px in compact bars |
 | Chip card | 360 px wide, `p_3`, at most 60 % of the window tall; list with `max_h` 380 (Jobs: the composer's width, list `max_h` 200) |
 
-Current screen widths: Providers 640, Onboarding 720, Sessions and Usage 760, Settings 960 (720 tall, with a category rail on `surface` that turns into a picker below 820 px); Profiles, Memory and Agents use `screen(None)` (Profiles caps it at 1100 × 760).
+Current screen widths: Providers 640, Onboarding 720, Sessions and Usage 760, Settings 960 (720 tall, with a category rail on `surface` that turns into a picker below 820 px); Profiles, Memory and Agents use `screen(None)` (Profiles caps it at 1100 × 760: its list sits beside the editor from 800 px of its own width at 100 %, `gentle_core::profiles::library_list_width`, and below that the two take turns).
 
 ## Responsive layout
 
@@ -334,6 +334,7 @@ Surface order, back to front: window (`window_bg`) → `panel` → `card` (`surf
 | `chip(text, color)` | 10.5 px pill: `color` text, `color.opacity(0.12)` background, `color.opacity(0.22)` border | Model, state, counts, "current", "N unsaved". |
 | `kbd(text)` | 20 px key in `ui::mono()` | Shortcut hints that are not an action on their own: `↑↓`, `←→`. |
 | `option_row(id, selected)` | Full-width `rounded_lg` row, 13 px `fg` text, `surface_hover` on hover; the keyboard cursor (`selected`) keeps that surface and adds the `accent_bar` on the left | Choice lists in a dialog (an extension's select, a provider's sign-in method): ↑/↓ move the cursor, Enter or a click chooses, `kbd` 1–9 hints pick directly. |
+| `tab_stop(control)` | The control itself, `petal` border while the keyboard is what focused it | Every control of a screen that Tab walks (Profiles). The control draws a border of its own: an `ActionButton`, a `segmented`. |
 | `key_button(id, text)` | `kbd` with a pointer; hover lifts the text to `fg` and the border to `petal().opacity(0.6)` | A hint that stands for one action in a footer legend or dialog (`↵` run/submit, `esc` cancel); add `.on_click` doing what the key does. Screen headers don't show `esc`: they have the close X, and Esc still closes. |
 | `hint(keys, label)` / `hint_row(hints)` | Key caps and a `text_xs muted` label; the row is one cap tall, `flex_1().min_w_0()`, and wraps the hints that don't fit onto a clipped line | A footer legend (palette, folder explorer): hints in priority order in `hint_row`, then the `esc` close `hint` after it, so narrow widths and large interface sizes drop the last hints whole and never cut the close. |
 | `section_label(text)` | 10 px `SEMIBOLD` in `faint`, uppercase | Heading of a group. |

@@ -123,6 +123,40 @@ fn maker(config: &Routing) -> Option<Brand> {
         .and_then(provider_brand::of)
 }
 
+/// A maker by the name its models go by.
+pub fn maker_name(brand: Brand) -> &'static str {
+    match brand {
+        Brand::Anthropic => "Claude",
+        Brand::OpenAi => "OpenAI",
+        Brand::Gemini => "Gemini",
+        Brand::Vertex => "Vertex AI",
+        Brand::Bedrock => "Bedrock",
+        Brand::Azure => "Azure",
+        Brand::Nvidia => "NVIDIA",
+        Brand::DeepSeek => "DeepSeek",
+        Brand::Copilot => "Copilot",
+        Brand::Xai => "Grok",
+        Brand::Groq => "Groq",
+        Brand::Cerebras => "Cerebras",
+        Brand::OpenRouter => "OpenRouter",
+        Brand::Vercel => "Vercel",
+        Brand::Zai => "GLM",
+        Brand::Mistral => "Mistral",
+        Brand::MiniMax => "MiniMax",
+        Brand::Kimi => "Kimi",
+        Brand::HuggingFace => "Hugging Face",
+        Brand::Fireworks => "Fireworks",
+        Brand::Together => "Together",
+        Brand::Baseten => "Baseten",
+        Brand::OpenCode => "OpenCode",
+        Brand::Meta => "Llama",
+        Brand::Cloudflare => "Cloudflare",
+        Brand::Qwen => "Qwen",
+        Brand::Xiaomi => "MiMo",
+        Brand::Ling => "Ling",
+    }
+}
+
 /// The makers behind the profiles' orchestrators with how many profiles
 /// each has, the most used first.
 pub fn makers(profiles: &[(String, Routing)]) -> Vec<(Brand, usize)> {

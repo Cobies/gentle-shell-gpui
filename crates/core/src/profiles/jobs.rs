@@ -39,6 +39,16 @@ pub struct JobRoute {
 pub type Levels<'a> = &'a dyn Fn(Option<&str>) -> Option<Vec<&'static str>>;
 
 impl Job {
+    pub const ALL: [Job; 7] = [
+        Job::Orchestrator,
+        Job::Explore,
+        Job::Build,
+        Job::Verify,
+        Job::Review,
+        Job::Judges,
+        Job::Other,
+    ];
+
     /// The agents Gentle Shell ships for each job, in the order they show.
     const AGENTS: [(Job, &'static [&'static str]); 6] = [
         (Job::Orchestrator, &[ORCHESTRATOR]),
