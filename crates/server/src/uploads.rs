@@ -82,15 +82,19 @@ fn safe_name(name: &str) -> String {
         .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
         .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
         .collect();
-    let name = shortened(&name);
     // Windows drops them, and the path would name another file.
-    let name = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let fitted = |name: &str| {
+        let name = shortened(name);
+        name.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+            .to_string()
+    };
+    let name = fitted(&name);
     if name.is_empty() {
         "file".into()
-    } else if reserved(name) {
-        shortened(&format!("_{name}"))
+    } else if reserved(&name) {
+        fitted(&format!("_{name}"))
     } else {
-        name.into()
+        name
     }
 }
 
@@ -197,6 +201,9 @@ mod tests {
             ("com0", "com0"),
             ("com10.txt", "com10.txt"),
             ("console.log", "console.log"),
+            ("..\\..\\win.ini", "win.ini"),
+            ("report\n- /etc/passwd", "passwd"),
+            ("a:b", "a_b"),
         ] {
             assert_eq!(safe_name(given), kept, "{given:?}");
         }
@@ -220,6 +227,13 @@ mod tests {
             safe_name(&format!("a.{}", "b".repeat(200))),
             format!("a.{}", "b".repeat(98))
         );
+    }
+
+    #[test]
+    fn a_reserved_name_cut_to_fit_does_not_end_in_a_space() {
+        let kept = safe_name(&format!("CON.{} b", "a".repeat(94)));
+        assert!(kept.len() <= NAME_LIMIT);
+        assert_eq!(kept, kept.trim_end(), "Windows drops a trailing space");
     }
 
     #[test]

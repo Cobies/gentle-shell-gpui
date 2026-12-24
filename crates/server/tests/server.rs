@@ -2520,6 +2520,61 @@ fn a_sessions_files_go_when_the_server_forgets_it() {
     assert!(kept_file.exists());
 }
 
+/// A session closed while its file is being written keeps none of it, and a
+/// new agent for the session (`/reload`) keeps those it had.
+#[test]
+fn a_file_saved_as_its_session_closes_is_not_left_and_a_restart_keeps_them() {
+    let scratch = Scratch::new("upload-race");
+    let client = scratch.client();
+    let cwd = scratch.project().join("project");
+    let kept = open_for_sweep(&client, &cwd);
+    attach_for_sweep(&client, &kept);
+    let kept_file = saved_file(&client, &kept);
+    let starts = || {
+        let pids = std::fs::read_to_string(scratch.0.join("state/agents.pids"));
+        pids.unwrap_or_default().lines().count()
+    };
+    let before = starts();
+    client
+        .send(&relay::restart(&kept, cwd.to_str().unwrap(), None, None))
+        .unwrap();
+    for _ in 0..200 {
+        if starts() > before {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(starts() > before, "its agent started again");
+    assert!(kept_file.exists());
+
+    let closer = scratch.client();
+    let large = vec![7; 8 * 1024 * 1024];
+    for wait in [0, 40, 120, 250] {
+        let session = open_for_sweep(&client, &cwd);
+        attach_for_sweep(&client, &session);
+        let request = relay::request(&session, "race", save_file("big.bin", &large));
+        client.send(&request).unwrap();
+        std::thread::sleep(Duration::from_millis(wait));
+        closer.send(&relay::close(&session)).unwrap();
+        // Answered or refused, but answered.
+        loop {
+            let message = plain::first_message(&client, Duration::from_secs(20)).unwrap();
+            if message["id"] == "race" {
+                break;
+            }
+        }
+        let folder = scratch.0.join("state/uploads").join(&session);
+        for _ in 0..100 {
+            if !folder.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!folder.exists(), "closed after {wait} ms");
+    }
+    assert!(kept_file.exists(), "another session's stay");
+}
+
 fn oversized_fixture(name: &str) -> (Scratch, Connection, String, String) {
     let scratch = Scratch::new(name);
     let client = scratch.client();

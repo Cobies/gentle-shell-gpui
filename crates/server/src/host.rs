@@ -891,8 +891,9 @@ fn folder_title(cwd: &std::path::Path) -> String {
         .unwrap_or_else(|| cwd.display().to_string())
 }
 
-/// A user message's first line of text, as a title: at most
-/// [`TITLE_CHARS`] characters, `…` when cut. `None` without text.
+/// A user message's first line of text, or the names of its files when it has
+/// none, as a title: at most [`TITLE_CHARS`] characters, `…` when cut. `None`
+/// without either.
 fn prompt_title(content: &Value) -> Option<String> {
     let text = match content {
         Value::String(text) => text.as_str(),
@@ -902,6 +903,7 @@ fn prompt_title(content: &Value) -> Option<String> {
             .and_then(|block| block["text"].as_str())?,
         _ => return None,
     };
+    let text = gentle_core::attachments::summary(text);
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     let mut title: String = line.chars().take(TITLE_CHARS).collect();
     if line.chars().count() > TITLE_CHARS {
@@ -4940,6 +4942,14 @@ fn is_question(record: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_of_files_alone_titles_its_session_by_their_names() {
+        let title = |text: &str| prompt_title(&json!([{"type":"text","text":text}]));
+        let files = "Attached files:\n- /up/1/a.pdf\n- C:\\up\\2\\b.txt";
+        assert_eq!(title(files).as_deref(), Some("a.pdf, b.txt"));
+        assert_eq!(title(&format!("Read\n\n{files}")).as_deref(), Some("Read"));
+    }
 
     #[test]
     fn stop_stderr_lines_go_only_to_clients_that_may_run_programs() {

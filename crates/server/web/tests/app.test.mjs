@@ -7343,6 +7343,21 @@ test('files added to a queued message being edited join the ones it names', asyn
   assert.equal(sent.at(-1).message, 'read\n\nAttached files:\n- C:\\up\\a.pdf\n- /up/1/b.pdf');
 });
 
+test('queued messages with files joined with others or a draft keep one block, at the end', async (t) => {
+  const block = (...paths) => `Attached files:\n${paths.map((path) => `- ${path}`).join('\n')}`;
+  const queue = [`one\n\n${block('/up/a.pdf')}`, block('/up/b.pdf')];
+  const { root, stream, sent, field } = await queuedOf(t, { steering: queue }, (x) => (x.type === 'clear_queue' ? taken(queue) : answer({})));
+  field.value = 'my draft';
+  await buttonNamed(root, 'Edit queued message: one').click();
+  await settle();
+  assert.equal(field.value, `one\n\nmy draft\n\n${block('/up/a.pdf')}`);
+  stream.fire('record', { type: 'queue_update', steering: queue, followUp: [] });
+  await settle();
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { type: 'prompt', message: `one\n\n${block('/up/a.pdf', '/up/b.pdf')}` });
+});
+
 test('a failed send keeps the text and the files, and the next one saves only what is missing', async (t) => {
   let broken = 'save';
   const { attach, submit, attached, field, error, sent } = await filesOf(t, {

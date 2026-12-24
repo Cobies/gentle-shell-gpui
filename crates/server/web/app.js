@@ -542,6 +542,14 @@ function splitFiles(text, images = 0) {
   return { text: lines.slice(0, Math.max(at - 2, 0)).join('\n').trimEnd(), files: lines.slice(at).map((line) => line.slice(2)) };
 }
 
+// Several messages' texts as one, a blank line apart, their files in one block.
+function joined(texts) {
+  const parts = texts.filter((text) => text.trim()).map((text) => splitFiles(text));
+  const text = parts.map((part) => part.text).filter(Boolean).join('\n\n');
+  const files = parts.flatMap((part) => part.files);
+  return files.length ? withFiles(text, files) : text;
+}
+
 // Whether a subagent or a background process is still going.
 const isLiveAgent = (a) => /run|queue|start|active/i.test(String(a?.status || ''));
 const isLiveJob = (j) => /run/i.test(String(j?.status || ''));
@@ -3334,7 +3342,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   // Put `texts` in the composer ahead of the draft, a blank line apart.
   function putAhead(texts) {
-    input.value = [...texts, input.value].filter((text) => text.trim()).join('\n\n');
+    input.value = joined([...texts, input.value]);
     grow();
   }
 
@@ -3405,7 +3413,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       await command({ type: 'abort' });
       stopped = true;
       if (sendQueued && texts.length) {
-        await command({ type: 'prompt', message: texts.join('\n\n') });
+        await command({ type: 'prompt', message: joined(texts) });
         kept = [];
       }
     } catch (error) {
