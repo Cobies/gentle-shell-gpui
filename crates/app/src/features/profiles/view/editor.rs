@@ -28,7 +28,7 @@ const OPEN_W: f32 = 28.;
 
 impl ProfilesView {
     /// The shown profile is this session's, with nothing left to save.
-    pub(super) fn applied_in_session(&self) -> bool {
+    pub(in crate::features::profiles) fn applied_in_session(&self) -> bool {
         self.selected.is_some() && self.in_session == self.selected && self.change_count() == 0
     }
 

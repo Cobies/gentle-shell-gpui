@@ -23,7 +23,7 @@ fn model_name(config: &Routing) -> Option<String> {
 }
 
 impl ProfilesView {
-    pub(super) fn marks(&self, name: &str) -> RowMarks {
+    pub(in crate::features::profiles) fn marks(&self, name: &str) -> RowMarks {
         let declared = match self.pin.as_ref().map(|pin| &pin.repo) {
             Some(PinRead::Valid(declared)) => declared == name,
             _ => false,
@@ -39,7 +39,7 @@ impl ProfilesView {
     }
 
     /// Where a profile is in use, one tag each.
-    pub(super) fn tags(marks: &RowMarks, cx: &App) -> Vec<(String, Hsla)> {
+    pub(in crate::features::profiles) fn tags(marks: &RowMarks, cx: &App) -> Vec<(String, Hsla)> {
         [
             (
                 marks.in_session,
@@ -57,7 +57,10 @@ impl ProfilesView {
     }
 
     /// The Claude account a profile is bound to: what it says and its color.
-    pub(super) fn account(marks: &RowMarks, cx: &App) -> Option<(String, Hsla)> {
+    pub(in crate::features::profiles) fn account(
+        marks: &RowMarks,
+        cx: &App,
+    ) -> Option<(String, Hsla)> {
         let account = marks.account.as_ref()?;
         let text = account.description(
             &language::text(cx, "profiles.list.claude_account"),
@@ -125,7 +128,10 @@ impl ProfilesView {
         })
     }
 
-    fn render_heading(&self, title: String, count: Option<usize>) -> Div {
+    pub(in crate::features::profiles) fn render_heading(
+        title: String,
+        count: Option<usize>,
+    ) -> Div {
         h_flex()
             .w_full()
             .gap_1p5()
@@ -141,6 +147,39 @@ impl ProfilesView {
             }))
     }
 
+    pub(in crate::features::profiles) fn group_title(group: &GroupRow, cx: &App) -> String {
+        match &group.word {
+            Some(word) => word.clone(),
+            None if group.folds => language::text(cx, "profiles.list.others"),
+            None => language::text(cx, "profiles.list.all"),
+        }
+    }
+
+    /// What follows a profile's name in a list: where it is in use, or else
+    /// the model of its orchestrator.
+    pub(in crate::features::profiles) fn render_detail(
+        tags: Vec<(String, Hsla)>,
+        config: &Routing,
+    ) -> Option<Div> {
+        if !tags.is_empty() {
+            return Some(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .children(tags.into_iter().map(|(tag, color)| ui::chip(tag, color))),
+            );
+        }
+        model_name(config).map(|model| {
+            div()
+                .max_w(relative(0.5))
+                .truncate()
+                .font_family(ui::mono())
+                .text_size(ui::code_rems(11.))
+                .text_color(ui::faint())
+                .child(model)
+        })
+    }
+
     fn render_group(
         &self,
         ix: usize,
@@ -148,12 +187,8 @@ impl ProfilesView {
         stop: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let title = match &group.word {
-            Some(word) => word.clone(),
-            None if group.folds => language::text(cx, "profiles.list.others"),
-            None => language::text(cx, "profiles.list.all"),
-        };
-        let heading = self.render_heading(title.clone(), Some(group.count));
+        let title = Self::group_title(&group, cx);
+        let heading = Self::render_heading(title.clone(), Some(group.count));
         let row = LibraryRow::Group(group.clone());
         let Some(key) = self.row_key(&row) else {
             return heading.into_any_element();
@@ -244,26 +279,7 @@ impl ProfilesView {
                     .flex_none()
                     .text_color(color)
             }))
-            .map(|d| {
-                if tags.is_empty() {
-                    d.children(model_name(config).map(|model| {
-                        div()
-                            .max_w(relative(0.5))
-                            .truncate()
-                            .font_family(ui::mono())
-                            .text_size(ui::code_rems(11.))
-                            .text_color(ui::faint())
-                            .child(model)
-                    }))
-                } else {
-                    d.child(
-                        h_flex()
-                            .flex_none()
-                            .gap_1()
-                            .children(tags.into_iter().map(|(tag, color)| ui::chip(tag, color))),
-                    )
-                }
-            })
+            .children(Self::render_detail(tags, config))
             .test_support()
             .into_any_element()
     }
@@ -330,9 +346,10 @@ impl ProfilesView {
             .into_iter()
             .enumerate()
             .map(|(at, row)| match row {
-                LibraryRow::InUse => self
-                    .render_heading(language::text(cx, "profiles.list.in_use"), None)
-                    .into_any_element(),
+                LibraryRow::InUse => {
+                    Self::render_heading(language::text(cx, "profiles.list.in_use"), None)
+                        .into_any_element()
+                }
                 LibraryRow::Group(group) => self.render_group(at, group, stop == Some(at), cx),
                 LibraryRow::Profile(ix) => self.render_profile(ix, stop == Some(at), cx),
             })

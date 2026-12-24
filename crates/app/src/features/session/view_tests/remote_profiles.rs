@@ -22,7 +22,7 @@ use crate::shared::language;
 const TAG: u64 = 3;
 
 /// The machine the tab follows, as its tab names it.
-const MACHINE: &str = "studio";
+pub(super) const MACHINE: &str = "studio";
 
 /// A tab following session "7" of [`MACHINE`].
 fn remote_tab(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
@@ -46,18 +46,18 @@ fn remote_tab(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestC
 /// [`MACHINE`]'s server as the tab reaches it: what the tab sends arrives
 /// on `host`, and what the host sends is handed to `session`, whose items
 /// the tab applies.
-struct Played {
+pub(super) struct Played {
     session: Arc<RemoteSession>,
     items: async_channel::Receiver<Incoming>,
     host: async_channel::Receiver<Value>,
     _host: Connection,
     /// Every message the tab sent, in order.
-    sent: Vec<Value>,
+    pub(super) sent: Vec<Value>,
 }
 
 impl Played {
     /// Follow session "7" through a loopback connection, attached.
-    fn attach(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> Self {
+    pub(super) fn attach(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> Self {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let tab = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -82,7 +82,7 @@ impl Played {
     /// back, until `done` holds once everything that arrived on either side
     /// was handled. Never a quiet period: a condition that doesn't come
     /// within [`PLAY_DEADLINE`] fails the test.
-    fn play(
+    pub(super) fn play(
         &mut self,
         view: &Entity<SessionView>,
         cx: &mut VisualTestContext,
@@ -126,7 +126,9 @@ const PLAY_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The tab knows its machine's Gentle Shell serves its config, and has that
 /// machine's models.
-fn connected(view: &Entity<SessionView>) -> impl Fn(&Played, &mut VisualTestContext) -> bool {
+pub(super) fn connected(
+    view: &Entity<SessionView>,
+) -> impl Fn(&Played, &mut VisualTestContext) -> bool {
     let view = view.clone();
     move |_, cx| {
         view.read_with(cx, |view, _| {
@@ -153,7 +155,7 @@ fn failed(screen: &Entity<ProfilesView>) -> impl Fn(&Played, &mut VisualTestCont
 
 /// [`MACHINE`]'s session: a Gentle Shell with the Desktop extension, one
 /// model, its two profiles over `get_config`, and `apply_profile`.
-fn studio(message: &Value) -> Vec<Value> {
+pub(super) fn studio(message: &Value) -> Vec<Value> {
     studio_with(true, message)
 }
 
@@ -205,73 +207,87 @@ fn studio_full(
                 json!({"type": "response", "command": "x", "success": true, "data": data}),
             )]
         }
-        Some("desktop") => {
-            let payload = message["payload"].as_str().unwrap();
-            let tagged = relay::desktop_command(payload, TAG).unwrap();
-            let document: Value = serde_json::from_str(
-                tagged["message"]
-                    .as_str()
-                    .unwrap()
-                    .strip_prefix(&format!("{PROMPT_COMMAND} "))
-                    .unwrap(),
-            )
-            .unwrap();
+        Some("desktop") => on_desktop(message, &|document| {
             let mut methods = vec!["capabilities", "get_snapshot", "get_config", "set_config"];
             if applies {
                 methods.push("apply_profile");
             }
-            let answer = match (
-                document["method"].as_str(),
-                document["params"]["store"].as_str(),
-            ) {
-                (Some("capabilities"), _) => Ok(json!({
-                    "schema": SCHEMA, "command": PROMPT_COMMAND, "widget": WIDGET_KEY,
-                    "methods": methods, "events": ["config_changed"],
-                })),
-                (Some("get_snapshot"), _) => {
-                    Ok(json!({"schema": SCHEMA, "sequence": 1, "state": {}}))
-                }
-                (Some("get_config"), _) if refuses => Err(
-                    json!({"code": "unsupported_method", "message": "get_config is not served"}),
-                ),
-                (Some("get_config"), Some("profiles")) => Ok(json!({
-                    "store": "profiles", "scope": "global", "readOnly": false, "status": "ok",
-                    "revision": "r1",
-                    "value": {"kind": "gentle-pi.agent_model_profiles", "version": 1, "active": "openai",
-                        "profiles": {
-                            "openai": {"orchestrator": {"model": "openai/gpt-6.1-sol"}},
-                            "opensource": {},
-                        }},
-                    "layers": [{"source": "global", "status": "ok"}],
-                    "writeTargets": [{"target": "global", "status": "ok", "writeRevision": "w1"}],
-                })),
-                (Some("get_config"), Some(store)) => Ok(missing_store(store)),
-                (Some("apply_profile"), _) => Ok(json!({
-                    "profile": document["params"]["profile"],
-                    "mode": document["params"]["mode"],
-                    "status": "applied",
-                    "notes": notes,
-                })),
-                _ => return vec![handled(id)],
-            };
-            let line = match answer {
-                Ok(data) => json!({"schema": SCHEMA, "kind": "response",
-                    "requestId": document["requestId"], "ok": true, "data": data}),
-                Err(error) => json!({"schema": SCHEMA, "kind": "response",
-                    "requestId": document["requestId"], "ok": false, "error": error}),
-            };
-            let widget = json!({"type": "extension_ui_request", "id": "w", "method": "setWidget",
-                "widgetKey": WIDGET_KEY, "widgetLines": [line.to_string()]});
-            let record = relay::desktop_record(widget, TAG).expect("the tab's own answer");
-            vec![handled(id), relay::event("7", record)]
-        }
+            Some(
+                match (
+                    document["method"].as_str(),
+                    document["params"]["store"].as_str(),
+                ) {
+                    (Some("capabilities"), _) => Ok(json!({
+                        "schema": SCHEMA, "command": PROMPT_COMMAND, "widget": WIDGET_KEY,
+                        "methods": methods, "events": ["config_changed"],
+                    })),
+                    (Some("get_snapshot"), _) => {
+                        Ok(json!({"schema": SCHEMA, "sequence": 1, "state": {}}))
+                    }
+                    (Some("get_config"), _) if refuses => Err(
+                        json!({"code": "unsupported_method", "message": "get_config is not served"}),
+                    ),
+                    (Some("get_config"), Some("profiles")) => Ok(json!({
+                        "store": "profiles", "scope": "global", "readOnly": false, "status": "ok",
+                        "revision": "r1",
+                        "value": {"kind": "gentle-pi.agent_model_profiles", "version": 1, "active": "openai",
+                            "profiles": {
+                                "openai": {"orchestrator": {"model": "openai/gpt-6.1-sol"}},
+                                "opensource": {},
+                            }},
+                        "layers": [{"source": "global", "status": "ok"}],
+                        "writeTargets": [{"target": "global", "status": "ok", "writeRevision": "w1"}],
+                    })),
+                    (Some("get_config"), Some(store)) => Ok(missing_store(store)),
+                    (Some("apply_profile"), _) => Ok(json!({
+                        "profile": document["params"]["profile"],
+                        "mode": document["params"]["mode"],
+                        "status": "applied",
+                        "notes": notes,
+                    })),
+                    _ => return None,
+                },
+            )
+        }),
         _ => Vec::new(),
     }
 }
 
+/// The host's records for the Desktop request in `message`, answered by
+/// `answer` from its document (`None`: accepted, never answered).
+pub(super) fn on_desktop(
+    message: &Value,
+    answer: &dyn Fn(&Value) -> Option<Result<Value, Value>>,
+) -> Vec<Value> {
+    let id = message["id"].as_str().unwrap_or_default();
+    let payload = message["payload"].as_str().unwrap();
+    let tagged = relay::desktop_command(payload, TAG).unwrap();
+    let document: Value = serde_json::from_str(
+        tagged["message"]
+            .as_str()
+            .unwrap()
+            .strip_prefix(&format!("{PROMPT_COMMAND} "))
+            .unwrap(),
+    )
+    .unwrap();
+    let Some(answer) = answer(&document) else {
+        return vec![handled(id)];
+    };
+    let line = match answer {
+        Ok(data) => json!({"schema": SCHEMA, "kind": "response",
+            "requestId": document["requestId"], "ok": true, "data": data}),
+        Err(error) => json!({"schema": SCHEMA, "kind": "response",
+            "requestId": document["requestId"], "ok": false, "error": error}),
+    };
+    let widget = json!({"type": "extension_ui_request", "id": "w", "method": "setWidget",
+        "widgetKey": WIDGET_KEY, "widgetLines": [line.to_string()]});
+    let record = relay::desktop_record(widget, TAG).expect("the tab's own answer");
+    vec![handled(id), relay::event("7", record)]
+}
+
 /// `store` read as missing there (no pin for `pins`), as a Shell with
 /// nothing in it answers: rereads after Make default land quietly.
-fn missing_store(store: &str) -> Value {
+pub(super) fn missing_store(store: &str) -> Value {
     let scope = match store {
         "models" | "subagents" => "global+project",
         "pins" => "local+repo",
@@ -573,7 +589,7 @@ fn the_set_model_switch_stays_a_success_when_signed_in(cx: &mut TestAppContext) 
 }
 
 /// The Desktop requests the tab sent, as their documents.
-fn desktop_requests(played: &Played) -> Vec<Value> {
+pub(super) fn desktop_requests(played: &Played) -> Vec<Value> {
     played
         .sent
         .iter()

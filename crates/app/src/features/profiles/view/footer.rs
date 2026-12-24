@@ -12,12 +12,9 @@ use crate::shared::language;
 use crate::shared::ui;
 
 impl ProfilesView {
-    pub(super) fn render_footer(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let unsaved = self.change_count();
-        if unsaved == 0 && self.status.is_none() {
-            return None;
-        }
-        let status = self.status.as_ref().map(|(message, tone)| {
+    /// How the last action went, in one line.
+    pub(in crate::features::profiles) fn render_status(&self) -> Option<Stateful<Div>> {
+        self.status.as_ref().map(|(message, tone)| {
             let (icon, color) = match tone {
                 Tone::Info => (IconName::Info, ui::muted()),
                 Tone::Good => (IconName::CircleCheck, ui::success()),
@@ -36,7 +33,15 @@ impl ProfilesView {
                 .text_color(color)
                 .child(Icon::new(icon).xsmall().flex_shrink_0().mt(px(1.)))
                 .child(div().flex_1().min_w_0().child(message.clone()))
-        });
+        })
+    }
+
+    pub(super) fn render_footer(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let unsaved = self.change_count();
+        if unsaved == 0 && self.status.is_none() {
+            return None;
+        }
+        let status = self.render_status();
         let count = match unsaved {
             1 => language::text(cx, "profiles.footer.unsaved_one"),
             _ => language::text(cx, "profiles.footer.unsaved").replace("{n}", &unsaved.to_string()),
