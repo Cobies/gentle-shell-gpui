@@ -1,9 +1,9 @@
 //! The host's active terminal theme, served to the phone client (`web.rs`'s
 //! `/api/theme`): resolved the way the app resolves it — the app's
-//! `settings.json` choice, then Pi's, then Gentleman-Cute — over the theme
+//! `settings.json` choice, then Pi's, then Cobies — over the theme
 //! folders this machine has, with the embedded Gentle themes as the base so
 //! the fallback always resolves. A machine without the app's `settings.json`
-//! (a headless server) has no theme to follow: Gentleman-Cute, whatever Pi's
+//! (a headless server) has no theme to follow: Cobies, whatever Pi's
 //! terminal wears. [`vars`] is the base CSS-var roles
 //! `crates/server/web/app.css` consumes; derived mixes stay client-side.
 //! [`presets`] is the ones a phone can choose instead (`/api/themes`), and
@@ -78,7 +78,7 @@ fn app_settings(app_dir: Option<&Path>) -> Option<PathBuf> {
 /// app's persisted choice, then Pi's (only where the app has settings, as
 /// it is the app's own fallback), over the installed Gentle themes, the
 /// user's themes and the popular schemes. The embedded Gentle themes are
-/// the catalog's base, so Gentleman-Cute always exists to fall back to.
+/// the catalog's base, so Cobies always exists to fall back to.
 fn resolve(app_dir: Option<&Path>, agent: &Path, gentle_root: Option<&Path>) -> Theme {
     let app_settings = app_settings(app_dir);
     let persisted = app_settings.as_deref().and_then(setting_theme);
@@ -248,13 +248,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_name_falls_back_to_gentleman_cute() {
+    fn an_unknown_name_falls_back_to_cobies() {
         let (app, agent) = (scratch("unknown"), scratch("unknown-pi"));
         choose(&app, "Gone");
         choose(&agent, "Also Gone");
         let theme = resolve(Some(&app), &agent, None);
-        assert_eq!(theme.name, "Gentleman-Cute");
-        assert_eq!((theme.bg, theme.accent), (0x060407, 0xf095c8));
+        assert_eq!(theme.name, "Cobies");
+        assert_eq!((theme.bg, theme.accent), (0x080e19, 0x00fba3));
         let _ = std::fs::remove_dir_all(app);
         let _ = std::fs::remove_dir_all(agent);
     }
@@ -266,7 +266,7 @@ mod tests {
         choose(&agent, "Dracula");
         assert_eq!(resolve(Some(&app), &agent, None).name, "Dracula");
         std::fs::write(agent.join("settings.json"), "[").unwrap();
-        assert_eq!(resolve(Some(&app), &agent, None).name, "Gentleman-Cute");
+        assert_eq!(resolve(Some(&app), &agent, None).name, "Cobies");
         let _ = std::fs::remove_dir_all(app);
         let _ = std::fs::remove_dir_all(agent);
     }
@@ -291,7 +291,7 @@ mod tests {
         let shared = r##"{"name":"Shared","vars":{"bg":"#010203"},"colors":{"text":"#dde"}}"##;
         std::fs::write(pi_themes.join("shared.gentletheme"), shared).unwrap();
         choose(&app, "Shared");
-        assert_eq!(resolve(Some(&app), &agent, None).name, "Gentleman-Cute");
+        assert_eq!(resolve(Some(&app), &agent, None).name, "Cobies");
         let app_themes = theme_dir(&app);
         std::fs::write(app_themes.join("shared.gentletheme"), shared).unwrap();
         let shared = resolve(Some(&app), &agent, None);
@@ -306,6 +306,7 @@ mod tests {
     #[test]
     fn vars_is_the_exact_css_roles_with_lowercase_hex() {
         let (app, agent) = (scratch("vars"), scratch("vars-pi"));
+        choose(&app, "Gentleman-Cute");
         // The whole mapping, pinned on Gentleman-Cute's own colors.
         assert_eq!(
             vars_of(&resolve(Some(&app), &agent, None)),
@@ -471,8 +472,8 @@ mod tests {
     fn a_host_without_the_app_ignores_pi_s_terminal_theme() {
         let (app, agent) = (scratch("headless"), scratch("headless-pi"));
         choose(&agent, "Dracula");
-        assert_eq!(resolve(Some(&app), &agent, None).name, "Gentleman-Cute");
-        assert_eq!(resolve(None, &agent, None).name, "Gentleman-Cute");
+        assert_eq!(resolve(Some(&app), &agent, None).name, "Cobies");
+        assert_eq!(resolve(None, &agent, None).name, "Cobies");
         // With the app's settings there, even with no theme chosen, the app
         // itself wears Pi's.
         std::fs::write(app.join("settings.json"), "{}").unwrap();
@@ -482,10 +483,10 @@ mod tests {
     }
 
     #[test]
-    fn no_settings_anywhere_resolves_gentleman_cute() {
+    fn no_settings_anywhere_resolves_cobies() {
         let (app, agent) = (scratch("none"), scratch("none-pi"));
-        assert_eq!(resolve(Some(&app), &agent, None).name, "Gentleman-Cute");
-        assert_eq!(resolve(None, &agent, None).name, "Gentleman-Cute");
+        assert_eq!(resolve(Some(&app), &agent, None).name, "Cobies");
+        assert_eq!(resolve(None, &agent, None).name, "Cobies");
         let _ = std::fs::remove_dir_all(app);
         let _ = std::fs::remove_dir_all(agent);
     }

@@ -8070,7 +8070,7 @@ exec sh -c "$last"
     let (_, host) = get("/api/theme");
     assert_eq!(
         (&host["name"], &host["app"]),
-        (&json!("Gentleman-Cute"), &json!(false))
+        (&json!("Cobies"), &json!(false))
     );
     choose(&scratch, "Nord");
     let (_, host) = get("/api/theme");

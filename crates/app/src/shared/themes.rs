@@ -446,13 +446,13 @@ impl Glass {
     };
 }
 
-/// The resolved active theme; Gentleman-Cute until [`init`] runs.
+/// The resolved active theme; Cobies until [`init`] runs.
 static ACTIVE: LazyLock<RwLock<Resolved>> = LazyLock::new(|| {
-    let cute = embedded_gentle()
+    let initial = embedded_gentle()
         .into_iter()
         .find(|t| t.name == DEFAULT_THEME)
-        .expect("Gentleman-Cute is embedded");
-    RwLock::new(Resolved::new(&cute, Glass::DEFAULT))
+        .expect("Cobies is embedded");
+    RwLock::new(Resolved::new(&initial, Glass::DEFAULT))
 });
 
 /// Read the active UI palette.

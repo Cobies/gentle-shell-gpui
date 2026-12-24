@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 /// The theme used when nothing else is chosen (and the fallback for unknown names).
-pub const DEFAULT_THEME: &str = "Gentleman-Cute";
+pub const DEFAULT_THEME: &str = "Cobies";
 
 /// Gentle Shell's themes, embedded so a client looks right before (or
 /// without) finding the installed `gentle-pi`; the installed files win.
@@ -29,6 +29,7 @@ pub const EMBEDDED: &[&str] = &[
     include_str!("../themes/Studio-Light.json"),
     include_str!("../themes/Clay.json"),
     include_str!("../themes/Clay-Light.json"),
+    include_str!("../themes/Cobies.json"),
 ];
 
 /// The extension of a shared theme: one JSON file with its scene and image inside.
@@ -632,7 +633,7 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// Persisted choice, then Pi's `settings.json` `theme`, then Gentleman-Cute;
+/// Persisted choice, then Pi's `settings.json` `theme`, then Cobies;
 /// a name the catalog doesn't have falls through to the next.
 pub fn pick_default<Background>(
     catalog: &[Theme<Background>],
@@ -820,6 +821,17 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_embedded_cobies_theme_as_the_default() {
+        assert_eq!(DEFAULT_THEME, "Cobies");
+        let cobies = parse(EMBEDDED[7], Source::Gentle).unwrap();
+        assert_eq!(cobies.name, "Cobies");
+        assert!(!cobies.light);
+        assert_eq!(cobies.bg, 0x080e19);
+        assert_eq!(cobies.fg, 0xf2f8fb);
+        assert_eq!(cobies.accent, 0x00fba3);
+    }
+
+    #[test]
     fn parses_indices_hex_and_ansi_vars() {
         let text = r##"{
             "name": "Mine",
@@ -848,7 +860,7 @@ mod tests {
             at("Nord")
         );
         assert_eq!(pick_default(&catalog, None, Some("dracula")), at("Dracula"));
-        assert_eq!(pick_default(&catalog, None, None), at("Gentleman-Cute"));
+        assert_eq!(pick_default(&catalog, None, None), at("Cobies"));
     }
 
     #[test]
@@ -861,7 +873,7 @@ mod tests {
         );
         assert_eq!(
             pick_default(&catalog, Some("Gone"), Some("dark")),
-            at("Gentleman-Cute")
+            at("Cobies")
         );
     }
 
