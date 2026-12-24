@@ -8,6 +8,7 @@
 import { h, append, icon, s } from './dom.js';
 import { markdown, setCopyLabels } from './rich.js';
 import { surface, snapshotOf, eventMessage, kindName, diffBlock } from './surfaces.js';
+import * as rules from './profiles.js';
 
 // Absent when the unit tests import the pure helpers below; they give their
 // own with `useShell`.
@@ -138,6 +139,7 @@ export const state = {
   openShown: true, // the Inbox's Open group can be folded
   filter: null, // the machine the session views show, or all
   unsent: new Map(), // `${machine}\n${session}` -> texts not sent when its screen was left
+  profileEdits: new Map(), // `${machine}\n${profile}` -> its edits (`editOf`) and what came of them, kept until the page closes
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
 };
 
@@ -322,6 +324,7 @@ async function request(url, body) {
     // An extension's refusal is an object, the host's a text.
     const error = new Error(data?.error?.message || data?.error?.code || data?.error || data?.message || `${hostName()} answered ${response.status} ${response.statusText}`.trim());
     error.status = response.status;
+    error.code = data?.error?.code;
     error.refused = response.ok && typeof data?.error === 'string';
     throw error;
   }
@@ -335,14 +338,21 @@ async function desktop(machine, session, method, params = {}) {
   if (answer?.ok === false) throw new Error(answer.error?.message || answer.error?.code || `${method} failed`);
   return answer?.data ?? null;
 }
+// Whether a request that failed was answered, by the extension or the host: a
+// lost answer doesn't say whether what it asked for happened.
+const wasAnswered = (error) => (error.code
+  ? error.code !== 'internal_error'
+  : Boolean(error.refused) || (error.status >= 400 && ![502, 504].includes(error.status)));
 
 // A bottom sheet over the screen (full screen with `full`), closed by its
 // button, the backdrop or Escape. The page behind is inert and Tab stays in
 // the sheet. It answers its close function; `onClose` runs once it is gone,
-// however it was closed.
+// however it was closed. `turn` shows another page in the same sheet, with a
+// way `back` ({label, go}) and its own footer; `hold` puts the focus on the
+// title when what had it was redrawn away.
 let sheetOpen = null;
 const FOCUSABLE = 'button, [href], input, textarea, select, [tabindex]:not([tabindex="-1"])';
-export function openSheet(title, content, { full = false, footer = null, closeLabel = 'Close', onClose = null } = {}) {
+export function openSheet(title, content, { full = false, footer = null, closeLabel = 'Close', lang = null, onClose = null } = {}) {
   sheetOpen?.();
   const back = h('div', { class: `sheet-back${full ? ' full' : ''}` });
   const body = h('div', { class: 'sheet-body' });
@@ -376,10 +386,24 @@ export function openSheet(title, content, { full = false, footer = null, closeLa
   };
   const opener = document.activeElement;
   const heading = h('h2', { tabindex: '-1' }, title);
-  const shell = h('section', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+  const closer = h('button', { class: 'iconbtn', type: 'button', 'aria-label': closeLabel, onclick: close }, icon('x'));
+  const header = h('header', {}, heading, closer);
+  const shell = h('section', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, lang },
     h('span', { class: 'grab', 'aria-hidden': 'true' }),
-    h('header', {}, heading, h('button', { class: 'iconbtn', type: 'button', 'aria-label': closeLabel, onclick: close }, icon('x'))),
+    header,
     body);
+  const turn = (name, page, { back: to = null, footer: foot = null } = {}) => {
+    heading.textContent = name;
+    shell.setAttribute('aria-label', name);
+    header.replaceChildren(...[to && h('button', { class: 'iconbtn', type: 'button', 'aria-label': to.label, onclick: to.go }, icon('back')), heading, closer].filter(Boolean));
+    body.replaceChildren();
+    append(body, page);
+    body.scrollTop = 0;
+    footer?.remove();
+    footer = foot;
+    if (footer) shell.append(footer);
+    heading.focus();
+  };
   // A sheet with a footer keeps its one action out of the scroll, as the
   // screen's own footer does.
   if (footer) shell.append(footer);
@@ -392,7 +416,10 @@ export function openSheet(title, content, { full = false, footer = null, closeLa
   app.append(back);
   heading.focus();
   sheetOpen = close;
-  return { close, body };
+  const hold = () => {
+    if (!back.contains(document.activeElement)) heading.focus();
+  };
+  return { close, body, turn, hold };
 }
 
 function confirmSessionClose(machine, name, confirm, closeLabel) {
@@ -426,9 +453,13 @@ function magnifier() {
 // as they go, and the count says how many are left in words. `groups` is
 // [{label, rows}] where a row is {text, node}: a group keeps its header while
 // one of its rows is shown, and a query that matches nothing is its own state.
-function searchable({ search, noun, headline, every, groups }) {
+function searchable({ search, noun, headline, every, groups, say = {
+  clear: 'Clear the search',
+  asked: (text) => `Nothing here is called “${text}”.`,
+  count: (shown, total, text) => (text ? `${shown} of ${total} ${noun} · matching “${text}”` : `${total} ${noun}`),
+} }) {
   const input = h('input', { type: 'search', placeholder: search, 'aria-label': search, autocomplete: 'off' });
-  const clear = h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Clear the search', hidden: true, onclick: reset }, icon('x'));
+  const clear = h('button', { class: 'iconbtn', type: 'button', 'aria-label': say.clear, hidden: true, onclick: reset }, icon('x'));
   const count = h('p', { class: 'count', role: 'status', 'aria-live': 'polite' });
   const asked = h('p', {});
   const empty = h('div', { class: 'no-match', hidden: true }, h('h3', {}, headline), asked,
@@ -455,8 +486,8 @@ function searchable({ search, noun, headline, every, groups }) {
     }
     empty.hidden = !(needle && !shown);
     clear.hidden = !text;
-    asked.textContent = `Nothing here is called “${text}”.`;
-    count.textContent = needle ? `${shown} of ${total} ${noun} · matching “${text}”` : `${total} ${noun}`;
+    asked.textContent = say.asked(text);
+    count.textContent = say.count(shown, total, text);
   }
 
   function reset() {
@@ -560,9 +591,544 @@ const money = (n) => (typeof n === 'number' && Number.isFinite(n) ? `$${n.toFixe
 const count = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString() : '—');
 
 // ---------------------------------------------------------------------------
+// Profiles: the library of the session's machine, one of them by job, and its
+// unsaved edits. The rules are profiles.js; Gentle Shell there reads, saves and
+// applies them.
+
+const isEdited = (edit) => rules.changeCount(edit.base, edit.draft) > 0;
+const unsavedProfiles = (machineId) => [...state.profileEdits.values()].filter((edit) => edit.machine === machineId && isEdited(edit));
+const sentence = (text) => (/[.!?…]$/.test(text) ? text : `${text}.`);
+const told = (text, tone = '') => ({ lines: [{ text, tone }] });
+const NOTE_TONES = { warning: 'warn', error: 'bad' };
+
+// What the open Profiles sheet shows, null while none is open. A save or an apply
+// may end after its sheet was closed and another opened: it is told here.
+let library = null; // {machine, session, store, using, show}
+// How many saves and applies were done: a read one of them overtook may be older
+// than it, so it is made again.
+let landed = 0;
+async function latest(read) {
+  for (;;) {
+    const before = landed;
+    const got = await read();
+    if (before === landed) return got;
+  }
+}
+
+function profilesSheet({ machine, session, ask, readModels, readProfile, applied, edited, closed }) {
+  const place = { machine: machine.name || ui('its_machine') };
+  const title = ui('profiles_on', place);
+  const loading = () => h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), ui('profiles_loading', place));
+  const sheet = openSheet(title, null, { full: true, closeLabel: ui('workspace_dismiss'), lang: botLang, onClose: () => {
+    library = null;
+    closed();
+  } });
+  // `store` is null until it is read; `using` is the session's profile.
+  const view = { machine: machine.id, session, store: null, using: null, show };
+  library = view;
+  const readStore = async () => {
+    const answer = await ask('get_config', { store: 'profiles' });
+    if (!['ok', 'missing'].includes(answer?.status)) throw new Error(ui('profiles_unreadable'));
+    return rules.readProfiles(answer);
+  };
+  // The open sheet, when it shows this machine's profiles.
+  const showing = () => (library?.machine === machine.id ? library : null);
+  const tell = (outcome) => {
+    const open = showing();
+    if (open) open.show(outcome);
+    else edited();
+  };
+  const names = () => view.store.profiles.map(([name]) => name);
+  // What editing needs, null for what can't be read: the models, the agents,
+  // and whether this Gentle Shell saves a profile. `save_profile` with nothing
+  // to save writes nothing; one that has it says the parameters are invalid.
+  let details;
+
+  async function load() {
+    refill(sheet.body, loading());
+    sheet.hold();
+    let store;
+    let using;
+    try {
+      [store, using] = await latest(() => Promise.all([readStore(), readProfile()]));
+    } catch (error) {
+      refill(sheet.body, [h('p', { class: 'err' }, ui('profiles_failed', { ...place, error: error.message })),
+        h('button', { class: 'btn sec', type: 'button', onclick: load }, ui('profiles_read_again'))]);
+      sheet.hold();
+      return;
+    }
+    if (library !== view) return;
+    Object.assign(view, { store, using });
+    details = Promise.all([
+      readModels().catch(() => null),
+      ask('list_agent_definitions').then((data) => data.agents.map((agent) => agent.name)).catch(() => null),
+      names().length ? ask('save_profile', { profile: names()[0], draft: {}, base: {} }).then(() => true, (error) => error.code !== 'unsupported_method') : true,
+    ]);
+    showList();
+  }
+
+  // -- the list
+
+  let shown = null; // the edit on screen, null while the list is
+  let redraw = null; // draws its page again, null until it is drawn
+  let maker = null;
+  let scrolled = 0; // how far down the list was when a profile opened
+  const folds = new Map();
+  const input = h('input', { type: 'search', placeholder: ui('profiles_search'), 'aria-label': ui('profiles_search'), autocomplete: 'off', oninput: drawList });
+  const clear = h('button', { class: 'iconbtn', type: 'button', 'aria-label': ui('profiles_search_clear'), onclick: () => {
+    input.value = '';
+    drawList();
+    input.focus();
+  } }, icon('x'));
+  const chips = h('div', { class: 'flt', role: 'group', 'aria-label': ui('profiles_makers') });
+  const count = h('p', { class: 'count', role: 'status' });
+  const rows = h('div', { class: 'part' });
+
+  const profileRow = ([name, config]) => {
+    const edit = state.profileEdits.get(key(machine.id, name));
+    const tags = [name === view.using && 'session', name === view.store.active && 'default', edit && isEdited(edit) && 'unsaved'].filter(Boolean);
+    const { entry } = rules.jobRoute(config, [rules.ORCHESTRATOR]);
+    return h('li', {}, h('button', { class: `opt compact${name === view.using ? ' on' : ''}`, type: 'button', 'data-key': `profile ${name}`, onclick: () => openProfile(name) },
+      h('span', { class: 'ol' }, h('b', {}, name, tags.map((tag) => h('span', { class: 'tag' }, ui(`profiles_tag_${tag}`)))),
+        h('span', { class: 'd mono' }, entry.model ? [rules.shortModel(entry.model), entry.thinking].filter(Boolean).join(' · ') : ui('profiles_untouched'))),
+      icon('chev', 'go')));
+  };
+
+  // Searching, or with a maker chosen, every match shows: there is nothing to fold.
+  const searching = () => Boolean(input.value.trim() || maker);
+  function groupHead({ word, count: members, open, folds: canFold }) {
+    const text = word ?? ui(canFold ? 'profiles_others' : 'profiles_all');
+    if (!canFold) return h('h3', { class: 'eyebrow' }, text);
+    if (searching()) return h('h3', { class: 'shead' }, h('span', { class: 'eyebrow' }, text), h('span', { class: 'count' }, members));
+    return h('button', { class: 'shead', type: 'button', 'aria-expanded': String(open), 'data-key': `group ${word}`, onclick: () => {
+      folds.set(word, open);
+      drawList();
+    } }, h('span', { class: 'eyebrow' }, text), h('span', { class: 'count' }, members), icon('chev', 'tw'));
+  }
+
+  function drawList() {
+    const total = view.store.profiles.length;
+    const drawn = [];
+    // A profile deleted there takes no edits: say so instead of losing them.
+    for (const edit of unsavedProfiles(machine.id).filter(({ profile }) => !view.store.saved(profile))) {
+      drawn.push(h('div', { class: 'notice bad' }, h('span', {}, ui('profiles_gone', { ...place, profile: edit.profile })),
+        h('button', { class: 'btn sec small', type: 'button', onclick: () => {
+          state.profileEdits.delete(key(machine.id, edit.profile));
+          edited();
+          drawList();
+          sheet.hold();
+        } }, ui('profiles_discard'))));
+    }
+    let matches = 0;
+    let list = null;
+    for (const row of rules.libraryRows(view.store.profiles, { query: input.value, maker, used: rules.inUse(names(), view.using, view.store.active), folds })) {
+      if (row.profile == null) {
+        list = h('ul', { class: 'opts' });
+        drawn.push(row.inUse ? h('h3', { class: 'eyebrow' }, ui('profiles_in_use')) : groupHead(row.group), !row.group || row.group.open ? list : null);
+      } else {
+        matches += 1;
+        list.append(profileRow(view.store.profiles[row.profile]));
+      }
+    }
+    if (!total) drawn.push(h('p', { class: 'hint' }, ui('profiles_empty', place)));
+    else if (!matches && !list) {
+      drawn.push(h('div', { class: 'no-match' }, h('h3', {}, ui('profiles_no_match')), h('p', {}, ui('profiles_no_match_hint')),
+        h('button', { class: 'btn', type: 'button', onclick: () => {
+          input.value = '';
+          maker = null;
+          drawList();
+          input.focus();
+        } }, ui('profiles_show_all', { n: total }))));
+    }
+    refill(rows, drawn);
+    const known = rules.makers(view.store.profiles);
+    refill(chips, known.map(([name, n]) => h('button', { class: 'fb', type: 'button', 'aria-pressed': String(name === maker), 'data-key': `maker ${name}`, onclick: () => {
+      maker = name === maker ? null : name;
+      drawList();
+    } }, h('span', {}, `${name} ${n}`))));
+    chips.hidden = known.length < 2; // one maker leaves nothing to filter
+    clear.hidden = !input.value;
+    count.hidden = !matches || !searching();
+    count.textContent = ui('profiles_matches', { n: matches, total });
+  }
+
+  function showList(from) {
+    shown = null;
+    redraw = null;
+    drawList();
+    sheet.turn(title, [view.store.profiles.length ? [h('div', { class: 'find', role: 'search' }, h('label', {}, magnifier(), input), clear), chips, count] : null, rows]);
+    if (!from) return;
+    sheet.body.scrollTop = scrolled;
+    focusOn(`profile ${from}`);
+  }
+  // Where the reader came from, once they go back to it.
+  const focusOn = (name) => [...sheet.body.querySelectorAll('[data-key]')].find((el) => el.dataset.key === name)?.focus({ preventScroll: true });
+
+  // -- one profile
+
+  // What came of saving or applying, unless it is about another session.
+  const noteOf = ({ note }) => (note && (!note.session || note.session === session) ? note : null);
+
+  // The edits of a profile, on top of what is saved now; or none yet. Those a
+  // request is still about are kept, and so is an outcome nobody read.
+  function editOf(name) {
+    const saved = view.store.saved(name);
+    const left = state.profileEdits.get(key(machine.id, name));
+    if (left?.saving) return left; // its answer says what is saved
+    const wasEdited = left && isEdited(left);
+    if (left && (wasEdited || left.reading || left.applying.size || (left.note && !left.note.read))) {
+      const moved = rules.changeCount(left.base, saved) > 0;
+      left.draft = rules.rebase(left.base, left.draft, saved);
+      left.base = saved;
+      if (wasEdited && !isEdited(left)) left.note = told(ui('profiles_read_same', { profile: name }));
+      else if (wasEdited && moved) left.note = told(ui('profiles_moved', { profile: name }), 'warn');
+      else if (wasEdited) left.note ??= told(ui('profiles_restored', { profile: name }));
+      return left;
+    }
+    // `applying` holds the sessions it is being applied to.
+    const edit = { machine: machine.id, profile: name, base: saved, draft: saved, note: null, saving: false, reading: false, applying: new Set() };
+    state.profileEdits.set(key(machine.id, name), edit);
+    return edit;
+  }
+
+  // Draws what the sheet shows again; `outcome` is the edit something came of,
+  // said at the top of its profile.
+  function show(outcome) {
+    edited();
+    if (!view.store) return;
+    if (!shown) drawList();
+    else if (!view.store.saved(shown.profile)) showList();
+    else redraw?.(outcome === shown);
+    sheet.hold();
+  }
+
+  async function openProfile(name) {
+    scrolled = sheet.body.scrollTop;
+    const edit = editOf(name);
+    shown = edit;
+    redraw = null;
+    const back = { label: ui('profiles_back_list'), go: () => showList(name) };
+    sheet.turn(name, loading(), { back });
+    const [models, reported, editable] = await details;
+    if (shown !== edit) return;
+    const agents = rules.agentJobs(rules.assignmentNames(reported ?? Object.keys(edit.base.config).filter((agent) => agent !== rules.ORCHESTRATOR)));
+    const everyone = agents.flatMap(([, keys]) => keys);
+    const levels = (model) => rules.supportedLevels(models || [], model);
+    const offers = (model) => rules.offersFast(models || [], model);
+    const change = (next) => {
+      edit.draft = { ...edit.draft, ...next };
+      edit.note = null;
+      edited();
+    };
+
+    const inheritedModel = (agent) => ui(agent === rules.ORCHESTRATOR ? 'profiles_untouched' : rules.isReviewRole(agent) ? 'profiles_pi_default' : 'profiles_inherit');
+    // The effort a model runs `level` as.
+    const effortText = (model, level) => {
+      const takes = levels(model);
+      return takes && !takes.includes(level) ? `${level} → ${rules.clampLevel(level, takes)}` : level;
+    };
+    // A route in one line; `agent` says how it inherits.
+    const routeText = ({ model, thinking, tier }, agent) => [
+      model ? rules.shortModel(model) : inheritedModel(agent),
+      thinking ? effortText(model, thinking) : model ? ui('profiles_inherit_effort') : '',
+      tier === 'fast' ? ui('profiles_fast') : '',
+    ].filter(Boolean).join(' · ');
+    const allText = () => {
+      const { config } = edit.draft;
+      const model = rules.sharedModel(config, everyone);
+      const thinking = rules.sharedThinking(config, everyone);
+      return [
+        model === rules.MIXED ? ui('profiles_mixed_models') : model ? rules.shortModel(model) : ui('profiles_inherit'),
+        thinking === rules.MIXED ? ui('profiles_mixed_effort') : thinking || ui('profiles_inherit_effort'),
+        rules.fastState(config, everyone, offers) ? ui('profiles_fast') : '',
+      ].filter(Boolean).join(' · ');
+    };
+    const routeRow = ({ id, name: label, many, value, note, go }) => h('li', {}, h(editable ? 'button' : 'div', { class: 'opt compact', type: editable ? 'button' : null, 'data-key': id, onclick: editable ? go : null },
+      h('span', { class: 'ol' }, h('b', {}, label, many ? h('span', { class: 'count' }, many) : null), h('span', { class: 'd mono' }, value), note ? h('span', { class: 'd' }, note) : null),
+      editable ? icon('chev', 'go') : null));
+    const switchRow = (symbol, label, note, on, flip) => h('div', { class: 'sgroup' }, h('button', { class: 'srow', type: 'button', role: 'switch', 'aria-checked': String(on), 'data-key': label, onclick: flip },
+      h('span', { class: 'ci' }, icon(symbol)), h('b', {}, label), h('span', { class: 'd' }, note), h('span', { class: `toggle${on ? ' on' : ''}`, 'aria-hidden': 'true' })));
+
+    // -- a job, one agent or all of them: effort, Fast and model
+
+    function openRoute({ id, name: label, hint, keys, all, inside, back: from }) {
+      const agent = keys.length > 1 ? null : keys[0];
+      const page = { id, name: label, hint, keys, all, inside, back: from };
+      const now = () => {
+        const { config } = edit.draft;
+        return all ? { model: rules.sharedModel(config, keys), thinking: rules.sharedThinking(config, keys) } : rules.jobRoute(config, keys).entry;
+      };
+      const choices = h('div', { class: 'part' });
+      const marks = [];
+      const drawRoute = () => {
+        drawChoices();
+        for (const mark of marks) mark();
+      };
+      const set = (config) => {
+        change({ config });
+        drawRoute();
+      };
+
+      function drawChoices() {
+        const { config } = edit.draft;
+        const { model, thinking } = now();
+        const drawn = [];
+        if (keys.some((name) => rules.takesEffort(config, name))) {
+          const some = keys.map((name) => levels(rules.jobRoute(config, [name]).entry.model));
+          const offered = rules.THINKING_LEVELS.filter((level) => some.some((takes) => !takes || takes.includes(level)));
+          const takes = model === rules.MIXED ? null : levels(model);
+          const level = takes && thinking && thinking !== rules.MIXED ? rules.clampLevel(thinking, takes) : thinking ?? null;
+          const choice = (value, text) => h('button', { type: 'button', 'aria-pressed': String(value === level), 'data-key': `effort ${value}`, onclick: () => set(rules.setThinking(edit.draft.config, keys, value, levels)) }, text);
+          drawn.push(h('h3', { class: 'eyebrow' }, [ui('profiles_effort'), thinking === rules.MIXED ? ui('profiles_mixed_effort') : ''].filter(Boolean).join(' · ')),
+            h('div', { class: 'levels', role: 'group', 'aria-label': ui('profiles_effort') },
+              choice(null, ui(rules.isReviewRole(agent) ? 'profiles_pi_default' : 'profiles_inherit')), offered.map((value) => choice(value, value))));
+        } else {
+          drawn.push(h('p', { class: 'hint' }, ui('profiles_follows_model')));
+        }
+        const fast = rules.fastState(config, keys, offers);
+        if (fast !== null) {
+          drawn.push(switchRow('gauge', ui('profiles_fast'), (all ? ui('profiles_fast_all') : '') + ui('profiles_fast_hint'), fast,
+            () => set(rules.setFast(edit.draft.config, edit.base.config, keys, !fast, offers))));
+        }
+        if (!all && !inside && (keys.length > 1 || id === 'other')) {
+          drawn.push(h('h3', { class: 'eyebrow' }, ui('profiles_one_agent')), h('ul', { class: 'opts' }, keys.map((name) => routeRow({
+            id: name, name, value: routeText(rules.jobRoute(config, [name]).entry, name),
+            go: () => openRoute({ id: name, name, hint: ui('profiles_agent_hint', { job: label }), keys: [name], inside: true, back: { label: ui('profiles_back_to', { name: label }), go: () => {
+              openRoute(page);
+              focusOn(name);
+            } } }),
+          }))));
+        }
+        refill(choices, drawn);
+      }
+
+      const modelRow = (route, text, detail) => {
+        const check = h('span', { class: 'go' }, icon('check'));
+        const button = h('button', { type: 'button', onclick: () => set(rules.setModel(edit.draft.config, keys, route, levels)) },
+          h('span', { class: 'ol' }, h('b', {}, text), detail ? h('span', { class: 'd mono' }, detail) : null), check);
+        const mark = () => {
+          const on = (now().model ?? null) === route;
+          button.className = `opt compact${on ? ' on' : ''}`;
+          button.setAttribute('aria-pressed', String(on));
+          check.hidden = !on;
+        };
+        mark();
+        marks.push(mark);
+        return { text: [text, route].filter(Boolean).join(' '), node: h('li', {}, button) };
+      };
+      const catalog = (models || []).map((model) => ({ ...model, route: `${model.provider}/${model.id}` })).filter((model) => rules.isRoute(model.route));
+      const here = [...new Set(Object.values(edit.draft.config).map((entry) => entry?.model).filter(Boolean))];
+      const nameOf = (route) => catalog.find((model) => model.route === route)?.name || rules.shortModel(route);
+      const groups = [
+        { rows: [modelRow(null, all ? ui('profiles_inherit') : inheritedModel(agent))] },
+        { label: ui('profiles_models_here'), rows: here.map((route) => modelRow(route, nameOf(route), route)) },
+        ...[...new Set(catalog.map((model) => model.provider))].map((provider) => ({
+          label: PROVIDER_NAMES[provider] || provider,
+          rows: catalog.filter((model) => model.provider === provider && !here.includes(model.route)).map((model) => modelRow(model.route, model.name || model.id, model.route)),
+        })),
+      ].filter((group) => group.rows.length);
+      drawChoices();
+      redraw = drawRoute;
+      sheet.turn(label, [
+        h('p', { class: 'line' }, hint),
+        choices,
+        h('h3', { class: 'eyebrow' }, ui('profiles_model')),
+        models ? null : h('p', { class: 'line warn' }, ui('profiles_models_failed', place)),
+        searchable({
+          search: ui('profiles_search_models'), headline: ui('profiles_no_model'), every: ui('profiles_every_model'), groups,
+          say: {
+            clear: ui('profiles_search_clear'),
+            asked: (text) => ui('profiles_no_model_asked', { text }),
+            count: (n, total, text) => ui(text ? 'profiles_models_matches' : 'profiles_models_count', { n, total, text }),
+          },
+        }),
+      ], { back: from });
+    }
+
+    // -- the profile
+
+    const main = h('div', { class: 'part' });
+    const foot = h('div', { class: 'foot' });
+    const showProfile = (from) => {
+      redraw = (outcome) => {
+        draw();
+        if (outcome) sheet.body.scrollTop = 0;
+      };
+      draw();
+      sheet.turn(name, main, { back, footer: foot });
+      if (from) {
+        sheet.body.scrollTop = under;
+        focusOn(from);
+      }
+    };
+    let under = 0; // how far down the profile was when a job opened
+    const openJob = (page) => {
+      under = sheet.body.scrollTop;
+      openRoute({ ...page, back: { label: ui('profiles_back_to', { name }), go: () => showProfile(page.id) } });
+    };
+
+    function draw() {
+      const { config, orchestratorMode: mode, controlledEngineering: controlled } = edit.draft;
+      const note = noteOf(edit);
+      if (note) note.read = true;
+      const uses = [name === view.using && ui('profiles_used_session'), name === view.store.active && ui('profiles_used_default')].filter(Boolean);
+      const modes = { organic: 'organic', 'full-delegation': 'full' };
+      refill(main, [
+        h('p', { class: 'line' }, [ui('profiles_place', place), ...(uses.length ? uses : [ui('profiles_unused')])].join(' · ')),
+        h('div', { class: 'part told', role: 'status', hidden: !note }, note?.lines.map(({ text, tone }) => h('p', { class: `line ${tone}`.trim() }, text)),
+          note?.again ? h('button', { class: 'btn sec small', type: 'button', disabled: edit.reading, onclick: () => readAgain(edit) }, ui('profiles_read_again')) : null),
+        editable ? null : h('p', { class: 'line warn' }, ui('profiles_update', place)),
+        reported ? null : h('p', { class: 'line warn' }, ui('profiles_agents_failed', place)),
+        h('ul', { class: 'opts' }, routeRow({ id: 'all', name: ui('profiles_all_agents'), value: allText(),
+          go: () => openJob({ id: 'all', name: ui('profiles_all_agents'), hint: ui('profiles_all_agents_hint'), keys: everyone, all: true }) })),
+        h('h3', { class: 'eyebrow' }, ui('profiles_by_job')),
+        h('ul', { class: 'opts' }, agents.map(([job, keys]) => {
+          const { entry, differ } = rules.jobRoute(config, keys);
+          const label = ui(`profiles_job_${job}`);
+          return routeRow({ id: job, name: label, many: keys.length > 1 ? ui('profiles_agents', { n: keys.length }) : null, value: routeText(entry, keys.length > 1 ? null : keys[0]),
+            note: differ ? ui(differ === 1 ? 'profiles_differ_one' : 'profiles_differ', { n: differ }) : null,
+            go: () => openJob({ id: job, name: label, hint: ui(`profiles_job_${job}_hint`), keys }) });
+        })),
+        h('h3', { class: 'eyebrow' }, ui('profiles_mode')),
+        editable ? h('div', { class: 'levels', role: 'group', 'aria-label': ui('profiles_mode') }, Object.entries(modes).map(([value, text]) => h('button', {
+          type: 'button', 'aria-pressed': String(value === mode), 'data-key': value, onclick: () => {
+            change({ orchestratorMode: value });
+            draw();
+          },
+        }, ui(`profiles_mode_${text}`)))) : h('p', { class: 'line' }, ui(`profiles_mode_${modes[mode]}`)),
+        h('p', { class: 'hint' }, ui(`profiles_mode_${modes[mode]}_hint`)),
+        editable ? switchRow('check', ui('profiles_controlled'), ui('profiles_controlled_hint'), controlled, () => {
+          change({ controlledEngineering: !controlled });
+          draw();
+        }) : h('p', { class: 'line' }, ui(controlled ? 'profiles_controlled_on' : 'profiles_controlled_off')),
+      ]);
+      const changes = rules.changeCount(edit.base, edit.draft);
+      const applying = edit.applying.has(session);
+      const waits = edit.saving || edit.reading; // what is saved is about to be known
+      const button = (id, kind, text, disabled, onclick) => h('button', { class: `btn ${kind}`, type: 'button', 'data-key': `do ${id}`, disabled, onclick }, text);
+      refill(foot, h('div', { class: 'acts' }, changes || edit.saving ? [
+        button('discard', 'sec', ui('profiles_discard'), waits, () => {
+          change(edit.base);
+          draw();
+          sheet.hold();
+        }),
+        button('save', 'primary', ui(edit.saving ? 'profiles_saving' : changes === 1 ? 'profiles_save_one' : 'profiles_save', { n: changes }), waits, () => save(edit)),
+      ] : button('apply', name === view.using ? 'sec' : 'primary', ui(applying ? 'profiles_applying' : name === view.using ? 'profiles_use_again' : 'profiles_use'), applying || waits, () => apply(edit))));
+    }
+
+    showProfile();
+  }
+
+  // -- saving and applying: once each time it is asked for, whatever comes back
+
+  async function save(edit) {
+    const { profile, base, draft } = edit;
+    edit.saving = true;
+    edit.note = null;
+    tell();
+    let result = null;
+    let error = null;
+    try {
+      result = await ask('save_profile', { profile, draft, base });
+    } catch (failure) {
+      error = failure;
+    }
+    edit.saving = false;
+    const notes = (result?.notes || []).map(({ text }) => text).join(' ');
+    if (result?.status === 'saved') {
+      edit.base = draft; // what was edited meanwhile is still to be saved
+      landed += 1;
+      showing()?.store?.put(profile, draft);
+      const more = notes.replace(`Saved "${profile}".`, '').trim();
+      // Refreshing the global routing asks for an approval only the computer gives.
+      edit.note = result.confirmation ? told(ui('profiles_saved_default', { ...place, profile }), 'warn') : told([ui('profiles_saved', { profile }), more].filter(Boolean).join(' '));
+    } else if (result?.status === 'stale') {
+      await readAgain(edit, { left: 'profiles_stale', unread: 'profiles_stale_unread' });
+    } else if (result?.status === 'not_saved') {
+      edit.note = told(ui('profiles_not_saved', { profile, why: sentence(notes || ui('profiles_no_reason')) }), 'bad');
+    } else if (error?.code === 'profile_apply_busy') {
+      edit.note = told(ui('profiles_busy_save'), 'bad');
+    } else if (error && wasAnswered(error)) {
+      edit.note = told(ui('profiles_not_saved', { profile, why: sentence(error.message) }), 'bad');
+    } else {
+      edit.note = { ...told(ui('profiles_lost_save', { profile }), 'bad'), again: true };
+    }
+    tell(edit);
+  }
+
+  // Read what is saved now and put the edits on top; `left` says what to tell
+  // when some remain, `unread` when it can't be read.
+  async function readAgain(edit, { left = 'profiles_read_left', unread = null } = {}) {
+    const { profile } = edit;
+    edit.reading = true;
+    tell();
+    try {
+      const store = await latest(readStore);
+      const open = showing();
+      if (open?.store) open.store = store;
+      const saved = store.saved(profile);
+      if (!saved) return; // the list says so
+      edit.draft = rules.rebase(edit.base, edit.draft, saved);
+      edit.base = saved;
+      edit.note = isEdited(edit) ? told(ui(left, { profile }), 'warn') : told(ui('profiles_read_same', { profile }));
+    } catch (error) {
+      edit.note = { lines: [unread && { text: ui(unread, { profile }), tone: 'bad' }, { text: ui('profiles_read_failed', { error: error.message }), tone: 'bad' }].filter(Boolean), again: true };
+    } finally {
+      edit.reading = false;
+      tell(edit);
+    }
+  }
+
+  async function apply(edit) {
+    const { profile } = edit;
+    // The session's profile, wherever it shows now.
+    const uses = (name) => {
+      const open = showing();
+      if (open?.session === session) open.using = name;
+    };
+    edit.applying.add(session);
+    edit.note = null;
+    tell();
+    let note;
+    try {
+      const result = await ask('apply_profile', { profile, mode: 'session' });
+      const notes = (result?.notes || []).map(({ level, text }) => ({ text, tone: NOTE_TONES[level] || '' }));
+      if (result?.status === 'applied') {
+        landed += 1;
+        uses(profile);
+        applied(profile);
+        note = { lines: [{ text: ui('profiles_using', { ...place, profile }), tone: '' }, ...notes] };
+      } else if (result?.status === 'not_applied') {
+        note = { lines: [{ text: ui('profiles_not_applied', { profile }), tone: 'bad' }, ...notes] };
+      } else if (result?.status === 'confirmation_required') {
+        // The host takes no confirmation from the phone.
+        const { title: asks, message } = result.confirmation || {};
+        note = { lines: [{ text: ui('profiles_confirm_apply', { ...place, profile }), tone: 'bad' },
+          ...[asks, message].filter(Boolean).flatMap((text) => text.split('\n')).filter((text) => text.trim()).map((text) => ({ text, tone: '' }))] };
+      } else {
+        throw new Error();
+      }
+    } catch (error) {
+      if (error.code === 'profile_apply_busy') note = told(ui('profiles_busy_apply'), 'bad');
+      else if (error.code === 'unknown_profile') note = told(ui('profiles_gone_apply', { ...place, profile }), 'bad');
+      else if (wasAnswered(error)) note = told(ui('profiles_not_applied_why', { profile, error: error.message }), 'bad');
+      else {
+        note = told(ui('profiles_lost_apply', { profile }), 'bad');
+        uses(await readProfile());
+      }
+    }
+    edit.applying.delete(session);
+    edit.note = { ...note, session };
+    tell(edit);
+  }
+
+  load();
+}
+
+// ---------------------------------------------------------------------------
 // Router
 
-let view = null; // the current screen: {machines?, revive?, streamDown?, leave?}
+let view = null; // the current screen: {machines?, revive?, streamDown?, leave?}, and a conversation's {machine, session, usesProfile, readProfile, drawBar}
 let firstRoute = true;
 
 // The hash's path segments; a malformed escape leads to the inbox.
@@ -1857,43 +2423,6 @@ function unifiedDiff(text) {
   return diffBlock(rows.slice(0, 3000));
 }
 
-// The profiles `get_config` answers: their names, the active one, and a
-// short line for each (its orchestrator's model and effort).
-export function profileList(answer) {
-  // `get_config` answers the store's document as `value`.
-  const doc = [answer?.value, answer?.data, answer?.document, answer]
-    .find((d) => d && typeof d === 'object' && d.profiles && typeof d.profiles === 'object') || {};
-  const profiles = doc.profiles || {};
-  const names = Object.keys(profiles).sort((a, b) => a.localeCompare(b));
-  const active = typeof doc.active === 'string' ? doc.active : null;
-  const summary = (name) => {
-    const p = profiles[name] || {};
-    const agents = Object.keys(p).length;
-    const o = p.orchestrator;
-    const main = o && typeof o === 'object'
-      ? [o.model, o.thinking].filter((x) => typeof x === 'string' && x).join(' · ')
-      : 'keeps the session’s model';
-    return [main, agents ? plural(agents, 'agent') : ''].filter(Boolean).join(' · ');
-  };
-  return { names, active, summary };
-}
-
-// Whose profiles the Profiles sheet shows: always those of the session's
-// own machine, whose Gentle Shell answers, named when it isn't the host the
-// phone talks to; and why it can't show them, naming that machine.
-export function profilesOf(machine) {
-  const there = machine && !machine.host ? machine.name : null;
-  return {
-    title: there ? `Profiles on ${there}` : 'Profiles',
-    loading: there ? `Loading ${there}’s profiles…` : 'Loading profiles…',
-    using: (name) => (there ? `Using “${name}” in this session on ${there}.` : `Using “${name}” in this session.`),
-    failed: (message) => (there ? `${there} can’t show its profiles here: ${message}` : message),
-    empty: there
-      ? `No profiles on ${there} yet. Make them in Gentle Shell there.`
-      : 'No profiles yet. Make them in Gentle Shell on a computer.',
-  };
-}
-
 function diffList(rows, label) {
   return h('ul', { class: 'diff', 'aria-label': label },
     rows.map((r) => h('li', { class: r.kind }, h('span', { class: 'ln' }, r.num), h('span', { class: 'sg' }, r.sign), h('span', {}, r.text))));
@@ -2650,7 +3179,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   // The composer bar: what the agent runs with, and what the session's
   // Gentle Shell extension reports (null: not asked yet; `desktop` false:
   // the session has no extension that answers).
-  const bar = { model: null, thinking: null, levels: null, percent: null, stats: null, agents: null, jobs: null, changes: null, profiles: null, profile: null };
+  const bar = { model: null, thinking: null, levels: null, percent: null, stats: null, agents: null, jobs: null, changes: null, profile: null };
   const images = []; // {type, mimeType, data, url} waiting to be sent
   const files = []; // {name, size, blob, path} waiting too; `path` once the session's machine has it
   let sending = []; // those of them on their way
@@ -3707,6 +4236,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       h('span', { class: 'pill' }, icon(iconName), h('span', {}, text)));
   }
 
+  let profileChip = null;
   function drawBar() {
     const model = bar.model || c.state?.model;
     const thinking = bar.thinking ?? c.state?.thinkingLevel;
@@ -3715,7 +4245,9 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     if (thinking) items.push(chip('gauge', thinking, `Effort: ${thinking}. Change it`, showLevels));
     items.push(chip('gauge', percentText(bar.percent), `Context used: ${percentText(bar.percent)}. Session stats`, showStats, bar.percent >= 80 ? 'warn' : ''));
     {
-      items.push(chip('profile', bar.profile || 'Profile', 'Profiles', showProfiles));
+      const unsaved = unsavedProfiles(machineId).length > 0;
+      profileChip = chip('profile', bar.profile || ui('profiles_chip'), ui(unsaved ? 'profiles_chip_unsaved' : 'profiles_title'), showProfiles, unsaved ? 'warn' : '');
+      items.push(profileChip);
       const running = (bar.agents || []).filter(isLiveAgent).length;
       items.push(chip('agents', bar.agents ? `${running || bar.agents.length}` : '…', `Subagents: ${bar.agents ? bar.agents.length : 'loading'}`, showAgents, running ? 'live' : ''));
       const jobsRunning = (bar.jobs || []).filter(isLiveJob).length;
@@ -3760,13 +4292,17 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     if (jobs !== undefined) bar.jobs = Array.isArray(jobs?.jobs) ? jobs.jobs : [];
     const changes = await read('get_changes');
     if (changes !== undefined) bar.changes = changes || { files: [], roots: [] };
-    const profiles = await read('get_config', { store: 'profiles' });
-    if (profiles !== undefined) {
-      bar.profiles = profileList(profiles);
-      bar.profile = bar.profiles.active || bar.profile;
-    }
+    await readProfile(); // it draws the bar
     desktopBusy = false;
+  }
+
+  // The profile this session uses, never the default for new ones. One that
+  // can't be read keeps the last known.
+  async function readProfile() {
+    const binding = await latest(() => ask('get_profile_binding').catch(() => null));
+    if (binding) bar.profile = binding.profile || null;
     drawBar();
+    return bar.profile;
   }
 
   function refreshAll() {
@@ -3869,53 +4405,27 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     ]);
   }
 
-  async function showProfiles() {
-    const of = profilesOf(meta().machine);
-    const sheet = openSheet(of.title, h('p', { class: 'loading' }, icon('spin', 'spin'), of.loading));
-    const failed = (error) => h('p', { class: 'err' }, of.failed(error.message));
-    try {
-      const list = profileList(await ask('get_config', { store: 'profiles' }));
-      bar.profiles = list;
-      const apply = async (name, confirmation) => {
-        const result = await ask('apply_profile', confirmation ? { profile: name, mode: 'session', confirmation } : { profile: name, mode: 'session' });
-        const confirm = result?.status === 'confirmation_required' ? result.confirmation : null;
-        if (confirm?.token && !confirmation) {
-          refill(sheet.body, [
-            h('p', { class: 'msg' }, h('b', {}, confirm.title || 'Apply this profile?'), h('br', {}), confirm.message || ''),
-            h('div', { class: 'acts' },
-              h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, 'Cancel'),
-              h('button', { class: 'btn primary', type: 'button', onclick: () => apply(name, confirm.token).catch((error) => sheet.body.append(failed(error))) }, 'Apply')),
-          ]);
-          return;
-        }
-        // `applied` or `not_applied`, with the notes that say why.
-        const applied = result?.status !== 'not_applied';
-        if (applied) bar.profile = name;
-        const notes = result?.notes || [];
-        refill(sheet.body, [
-          h('p', { class: 'msg' }, applied ? of.using(name) : `“${name}” was not applied.`),
-          notes.map((n) => h('p', { class: `line ${n.level === 'warning' ? 'warn' : ''}` }, n.text)),
-        ]);
-        refreshAgent();
-        drawBar();
-      };
-      const row = (name) => ({
-        // The search reads the name and the summary the row already shows.
-        text: `${name} ${list.summary(name)}`,
-        node: h('li', {}, h('button', {
-          class: `opt compact${name === list.active ? ' on' : ''}`, type: 'button',
-          onclick: () => apply(name).catch((error) => sheet.body.append(failed(error))),
-        }, h('span', { class: 'ol' }, h('b', {}, name), h('span', { class: 'd' }, list.summary(name))), name === list.active ? icon('check', 'go') : null)),
-      });
-      refill(sheet.body, list.names.length
-        ? searchable({
-          search: 'Search profiles', noun: 'profiles', headline: 'No profile matches', every: 'Show every profile',
-          groups: [{ rows: list.names.map(row) }],
-        })
-        : h('p', { class: 'hint' }, of.empty));
-    } catch (error) {
-      refill(sheet.body, failed(error));
-    }
+  function usesProfile(name) {
+    bar.profile = name;
+    refreshAgent();
+  }
+
+  function showProfiles() {
+    // This session may have been left meanwhile, and entered again; its unsaved
+    // edits show in every session of the machine.
+    const onScreen = (its) => (its ? view : { usesProfile, readProfile, drawBar });
+    const again = () => onScreen(view?.session === key(machineId, sessionId));
+    profilesSheet({
+      machine: meta().machine || { id: machineId },
+      session: sessionId,
+      ask,
+      readModels: async () => (await command({ type: 'get_available_models' })).data.models,
+      readProfile: () => again().readProfile(),
+      applied: (name) => again().usesProfile(name),
+      edited: () => onScreen(view?.machine === machineId).drawBar(),
+      // The bar drew its chips again meanwhile.
+      closed: () => profileChip?.focus(),
+    });
   }
 
   async function showAgents() {
@@ -4123,6 +4633,11 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     },
     revive: () => live.revive(),
     streamDown: () => !c.linked,
+    machine: machineId,
+    session: key(machineId, sessionId),
+    usesProfile,
+    readProfile,
+    drawBar,
     leave() {
       left = true;
       // Not the text on its way: it comes back only if it is refused.
@@ -6098,6 +6613,9 @@ function boot() {
     if (document.visibilityState === 'visible') reviveAll();
   });
   window.addEventListener('hashchange', () => route());
+  window.addEventListener('beforeunload', (event) => {
+    if ([...state.profileEdits.values()].some(isEdited)) event.preventDefault();
+  });
   route();
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
