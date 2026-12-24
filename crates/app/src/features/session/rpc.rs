@@ -1114,44 +1114,13 @@ impl SessionView {
 
     /// What `get_state` says of the model, thinking, name and compaction.
     pub(super) fn apply_state(&mut self, state: &Value) {
-        self.identify(state);
+        if let Some(id) = state["sessionId"].as_str() {
+            self.identity.identified(id);
+        }
         self.models.current = ModelInfo::parse(&state["model"]);
         self.models.thinking = state["thinkingLevel"].as_str().unwrap_or("off").to_string();
         self.session_name = state["sessionName"].as_str().map(str::to_string);
         self.usage.auto_compaction = state["autoCompactionEnabled"].as_bool();
-    }
-
-    /// Which session the backend says it shows. Another one than it last said
-    /// is another conversation (another client switched it); the first one
-    /// it says, also after a switch asked here (already counted), is not.
-    fn identify(&mut self, state: &Value) {
-        let Some(id) = state["sessionId"].as_str() else {
-            return;
-        };
-        if self.session_id.as_deref().is_some_and(|shown| shown != id) {
-            self.conversation += 1;
-        }
-        self.session_id = Some(id.to_string());
-    }
-
-    /// The switch counted as conversation `asked` didn't happen: back to the
-    /// one `before` it, with the run that finished meanwhile, unless the
-    /// backend has named another since.
-    pub(super) fn restore_conversation(&mut self, asked: u64, before: u64) {
-        if self.conversation == asked {
-            self.conversation = before;
-            if self.last_finished.1 == asked {
-                self.last_finished.1 = before;
-            }
-        }
-    }
-
-    /// The switch counted as conversation `asked` happened: a run that
-    /// finished while it was pending is of the one `before` it.
-    pub(super) fn leave_conversation(&mut self, asked: u64, before: u64) {
-        if self.last_finished.1 >= asked {
-            self.last_finished.1 = before;
-        }
     }
 
     /// A remote session's snapshot, on attaching or attaching again: its
@@ -1201,8 +1170,6 @@ impl SessionView {
                         messages.len() >= count
                             && conversation_key(session, omitted, &messages[..count]) == key
                     });
-        // Before the reset below, which forgets the session shown.
-        self.identify(&snapshot["state"]);
         self.remote_shown = all.map(|messages| {
             let count = settled(messages);
             (
@@ -1681,22 +1648,17 @@ impl SessionView {
             self.note("Wait for the conversation fork to finish.".into(), cx);
             return;
         }
-        // Counted when asked, not on the answer: what the backend says while
-        // it switches (the new session's startup notices) is the new one's.
-        let before = self.conversation;
-        self.conversation += 1;
-        let asked = self.conversation;
+        let asked = self.identity.ask(false);
         self.request(command, cx, move |this, result, cx| {
-            if let Some(data) = this.report(result)
-                && data["cancelled"] != true
-            {
-                this.leave_conversation(asked, before);
+            let replaced = this
+                .report(result)
+                .is_some_and(|data| data["cancelled"] != true);
+            this.identity.answered(asked, replaced);
+            if replaced {
                 this.reset_conversation();
                 this.reset_desktop_channel();
                 this.refresh_state(cx);
                 this.refresh_git(cx);
-            } else {
-                this.restore_conversation(asked, before);
             }
         });
     }
@@ -1707,29 +1669,22 @@ impl SessionView {
             self.note("Wait for the conversation fork to finish.".into(), cx);
             return;
         }
-        // Another conversation, counted when asked (see `replace_session`);
-        // resuming the one shown (at launch, on a restart) is not.
-        let before = self.conversation;
-        if self.session_file().as_ref() != Some(&path) {
-            self.conversation += 1;
-        }
-        let asked = self.conversation;
+        let same = self.session_file().as_ref() == Some(&path);
+        let asked = self.identity.ask(same);
         let command = json!({"type": "switch_session", "sessionPath": path});
         self.request(command, cx, move |this, result, cx| {
             let switched = this
                 .report(result)
                 .is_some_and(|data| data["cancelled"] != true);
+            this.identity.answered(asked, switched);
             if this.backend.pending_session.as_ref() == Some(&path) {
                 this.backend.pending_session = None;
             }
             if switched {
-                this.leave_conversation(asked, before);
                 this.reset_conversation();
                 this.session_file = Some(path);
                 this.reset_desktop_channel();
                 this.refresh_state(cx);
-            } else {
-                this.restore_conversation(asked, before);
             }
         });
     }
@@ -1776,11 +1731,11 @@ impl SessionView {
             || !first
             || self.session_name.is_some()
             || self.remote.is_some()
-            || self.title_asked == Some(self.conversation)
+            || self.title_asked == Some(self.conversation())
         {
             return;
         }
-        let conversation = self.conversation;
+        let conversation = self.conversation();
         self.title_asked = Some(conversation);
         let cwd = self.cwd.clone();
         let model = self
@@ -1798,7 +1753,7 @@ impl SessionView {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                if this.conversation == conversation && this.session_name.is_none() {
+                if this.conversation() == conversation && this.session_name.is_none() {
                     this.rename(title, cx);
                 }
             });

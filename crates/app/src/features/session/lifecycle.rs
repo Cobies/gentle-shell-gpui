@@ -456,6 +456,7 @@ impl SessionView {
         self.backend.started = true;
         self.backend.status = BackendStatus::Starting;
         self.backend.launching_session = None;
+        self.identity.restarted();
         self.history.clear();
         self.awaiting_workspace_snapshot = false;
         self.reconnecting = false;
@@ -914,7 +915,6 @@ impl SessionView {
     /// Forget the conversation shown, for another one on the same backend.
     pub(super) fn reset_conversation(&mut self) {
         self.history.clear();
-        self.session_id = None;
         self.transcript = Transcript::default();
         self.backend.preload = Preload::Off;
         self.markdown.clear();

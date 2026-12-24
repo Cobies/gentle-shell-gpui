@@ -211,7 +211,7 @@ impl ForkView {
                 return Err(language::text(cx, "session.fork.clear_draft"));
             }
             agent.fork_pending = true;
-            agent.conversation += 1;
+            let asked = agent.identity.ask(false);
             agent.request(
                 json!({"type": "fork", "entryId": id}),
                 cx,
@@ -222,16 +222,16 @@ impl ForkView {
                         Ok(_) => Err(language::text(cx, "session.fork.cancelled")),
                         Err(error) => Err(format!("{error:#}")),
                     };
+                    agent.identity.answered(asked, response.is_ok());
                     match response {
                         Ok(data) => {
                             let text = data["text"].as_str().unwrap_or_default().to_owned();
-                            agent.leave_conversation(conversation + 1, conversation);
                             agent.reset_conversation();
                             agent.session_file = None;
                             agent.reset_desktop_channel();
                             agent.refresh_state(cx);
                             agent.in_window(cx, move |agent, window, cx| {
-                                if agent.conversation() == conversation + 1
+                                if agent.conversation() == asked
                                     && agent.composer.read(cx).value().is_empty()
                                 {
                                     agent.composer.update(cx, |state, cx| {
@@ -242,7 +242,6 @@ impl ForkView {
                             cx.emit(SessionEvent::ForkCreated { original });
                         }
                         Err(error) => {
-                            agent.restore_conversation(conversation + 1, conversation);
                             agent.note(error.clone(), cx);
                             let _ = target.update(cx, |view, cx| {
                                 view.creating = false;

@@ -1596,8 +1596,8 @@ pub(super) mod tests {
         }
 
         /// It answers `get_state` with `state` and a switch with `switch`
-        /// (refused without that file) once `go` is there, and the switch
-        /// after that with `then`, if any.
+        /// (refused without that file) once `go` is there, or `once` for one
+        /// switch, and the switch after that with `then`, if any.
         const BACKEND: &str = r#"PATH=/usr/bin:/bin
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -1606,7 +1606,7 @@ while IFS= read -r line; do
     *'"get_state"'*) data=$(cat "$1/state") ;;
     *'"get_fork_messages"'*) data='{"messages":[{"entryId":"e","text":"hello"}]}' ;;
     *'"new_session"'*|*'"switch_session"'*|*'"fork"'*)
-      while [ ! -e "$1/go" ]; do sleep 0.01; done
+      while [ ! -e "$1/go" ] && ! mv "$1/once" "$1/used" 2>/dev/null; do sleep 0.01; done
       data=$(cat "$1/switch" 2>/dev/null) || { ok=false; data='{}'; }
       [ ! -e "$1/then" ] || mv "$1/then" "$1/switch" ;;
   esac
@@ -1746,7 +1746,7 @@ done"#;
             }
         }
 
-        let mut rows = Vec::new();
+        let (mut rows, mut reached) = (Vec::new(), Vec::new());
 
         let mut agent = Agent::new(cx);
         agent.feed([Agent::snapshot("a", "hello")]);
@@ -1849,6 +1849,44 @@ done"#;
             (false, 1),
         ));
 
+        for (what, asked) in [
+            ("3. two /new, cancelled", 2),
+            ("3. three /new, cancelled", 3),
+        ] {
+            let mut agent = Agent::new(cx);
+            agent.write("switch", r#"{"cancelled":true}"#);
+            agent.feed([pi_rpc::Incoming::Ui(
+                serde_json::from_value(json!({"id": "n", "method": "notify",
+                    "message": "from A", "notifyType": "error"}))
+                .unwrap(),
+            )]);
+            agent.ask("new");
+            let session = agent.session.clone();
+            session.update(&mut agent.cx, |view, cx| view.rename("first".into(), cx));
+            agent.ask("new");
+            agent.finish();
+            if asked == 3 {
+                // Asked once the first is cancelled, the second still pending.
+                agent.write("once", "");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while agent.session.read_with(&agent.cx, |view, _| view.title()) != "first" {
+                    assert!(std::time::Instant::now() < deadline, "no answer");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    agent.cx.run_until_parked();
+                }
+                agent.ask("new");
+            }
+            agent.write("go", "");
+            agent.settle();
+            rows.push((what, agent.shown(), (true, 0)));
+            let reach = agent.workspace.read_with(&agent.cx, |ws, cx| {
+                let notices = ws.notices.read(cx);
+                let notice = notices.iter().find(|notice| notice.message == "from A");
+                ws.notice_reach(&notice.unwrap().origin.unwrap())
+            });
+            reached.push((what, reach));
+        }
+
         let mut agent = Agent::new(cx);
         agent.new_session("other");
         agent.finish();
@@ -1924,7 +1962,12 @@ done"#;
             .into_iter()
             .filter(|(_, is, want)| is != want)
             .collect();
-        assert_eq!(wrong, [], "(what, is, should be) marked, conversation");
+        reached.retain(|(_, reach)| *reach != crate::features::notices::Reach::Open);
+        assert_eq!(
+            (wrong, reached),
+            (vec![], vec![]),
+            "(what, is, should be) marked, conversation; notices of A that don't open"
+        );
     }
 
     /// Issue #586: a run that ends in a background tab leaves the "done,
