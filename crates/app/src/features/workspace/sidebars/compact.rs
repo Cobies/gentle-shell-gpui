@@ -24,16 +24,14 @@ const GROUP_GAP: f32 = 6.;
 
 /// Compact tiles use the perimeter for working, attention and finished
 /// states. Attention takes priority: a steady warning outline, without a
-/// dot; a run ended unseen keeps a steady success outline (issue #586),
-/// unless its agent then stopped failing.
+/// dot; a run ended unseen keeps a steady success outline (issue #586).
 fn compact_agent_status(
     running: bool,
     needs_you: bool,
-    failed: bool,
     done_unseen: bool,
     reduce_motion: bool,
 ) -> Option<Div> {
-    match gentle_core::tab_attention::tile_status(needs_you, running, failed, done_unseen)? {
+    match gentle_core::tab_attention::tab_status(needs_you, running, done_unseen)? {
         gentle_core::tab_attention::TabStatus::NeedsYou => Some(
             div()
                 .absolute()
@@ -159,7 +157,6 @@ impl Workspace {
                     compact_agent_status(
                         activity.working > 0,
                         activity.needs_you > 0,
-                        false,
                         activity.done > 0,
                         cx.reduce_motion(),
                     )
@@ -216,7 +213,6 @@ impl Workspace {
                                     pane.item.kind,
                                     pane.running,
                                     pane.needs_you,
-                                    self.pane_failed(id, cx),
                                     pane.done_unseen,
                                 ))
                             })
@@ -226,27 +222,19 @@ impl Workspace {
                             .leaves()
                             .iter()
                             .map(|pane| {
-                                (
-                                    None,
-                                    saved_title(pane, cx),
-                                    pane.kind,
-                                    false,
-                                    false,
-                                    false,
-                                    false,
-                                )
+                                (None, saved_title(pane, cx), pane.kind, false, false, false)
                             })
                             .collect(),
                     };
                     let tab_id = tab.id;
-                    for (leaf, (pane, title, kind, running, needs_you, failed, done_unseen)) in
+                    for (leaf, (pane, title, kind, running, needs_you, done_unseen)) in
                         entries.into_iter().enumerate()
                     {
-                        use gentle_core::tab_attention::{TabStatus, tile_status};
+                        use gentle_core::tab_attention::{TabStatus, tab_status};
                         number += 1;
                         let selected = tab.shown && pane.is_some() && pane == tab.pane;
                         let asleep = pane.is_some_and(|id| self.pane_asleep(id, cx));
-                        let color = match tile_status(needs_you, running, failed, done_unseen) {
+                        let color = match tab_status(needs_you, running, done_unseen) {
                             Some(TabStatus::NeedsYou) => ui::warning(),
                             Some(TabStatus::Running) => ui::accent(),
                             Some(TabStatus::DoneUnseen) => ui::success(),
@@ -292,7 +280,6 @@ impl Workspace {
                                 .children(compact_agent_status(
                                     running,
                                     needs_you,
-                                    failed,
                                     done_unseen,
                                     cx.reduce_motion(),
                                 ))
@@ -349,7 +336,6 @@ impl Workspace {
                     .children(compact_agent_status(
                         tab.running,
                         tab.needs_you,
-                        tab.failed,
                         tab.done_unseen,
                         cx.reduce_motion(),
                     ))
@@ -428,20 +414,5 @@ impl Workspace {
                 cx,
             ))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::compact_agent_status;
-
-    /// A failed agent's unseen completion draws no success outline; needs
-    /// you still owns the perimeter (review on issue #586).
-    #[test]
-    fn a_failed_agent_draws_no_completion_outline() {
-        // (running, needs_you, failed, done_unseen, reduce_motion)
-        assert!(compact_agent_status(false, false, true, true, true).is_none());
-        assert!(compact_agent_status(false, false, false, true, true).is_some());
-        assert!(compact_agent_status(false, true, true, true, true).is_some());
     }
 }

@@ -225,13 +225,12 @@ struct Pane {
     /// An agent waits on a dialog only you can answer.
     needs_you: bool,
     /// The agent's last finished run is of the conversation shown and isn't
-    /// `seen_run` (issue #586), and its own process didn't fail since. Worked
-    /// out anew on each `sync_chrome`, like the rest here.
+    /// `seen_run` (issue #586), as of the last [`Pane::sync_mark`].
     done_unseen: bool,
     /// The last finished run (`SessionView::last_finished`) seen here: the
-    /// window stores it while drawing the pane. `None` until the first read,
-    /// so a pane opened on an older agent doesn't mark runs it never had.
-    seen_run: Option<u64>,
+    /// window stores it while drawing the pane, and a failure of the agent
+    /// counts as seeing it.
+    seen_run: u64,
     /// Its agent's task list, for the ring on its tab.
     todo: Option<crate::features::session::TodoBrief>,
     _subscriptions: Vec<Subscription>,
@@ -273,24 +272,31 @@ impl Pane {
             let s = s.read(cx);
             (s.is_running(), s.needs_you(), s.todo_brief(cx))
         });
-        let done_unseen = self.session.as_ref().is_some_and(|s| {
-            let s = s.read(cx);
-            let (run, finished_in) = s.last_finished();
-            *self.seen_run.get_or_insert(run) != run
-                && finished_in == s.conversation()
-                && !s.own_agent_failed()
-        });
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you
-            || done_unseen != self.done_unseen
             || todo != self.todo;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
-        self.done_unseen = done_unseen;
         self.todo = todo;
         changed
+    }
+
+    /// Work out `done_unseen` anew; whether it changed. An agent known to
+    /// have failed has no success to report, however its failure ends: only
+    /// a run it finishes later does.
+    fn sync_mark(&mut self, cx: &App) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let session = session.read(cx);
+        let (run, finished_in) = session.last_finished();
+        if session.own_agent_failed() || session.listed_failed(cx) {
+            self.seen_run = run;
+        }
+        let done_unseen = self.seen_run != run && finished_in == session.conversation();
+        std::mem::replace(&mut self.done_unseen, done_unseen) != done_unseen
     }
 }
 
@@ -845,7 +851,7 @@ impl Workspace {
             // The tab order chosen in Configuration redraws the tab lists.
             cx.observe_global::<tab_order::Choice>(|_, cx| cx.notify()),
             // A machine removed from the list takes its workspaces along, and
-            // an open switcher follows what the servers list.
+            // an agent listed as failed its "finished" mark.
             Self::follow_machines(cx),
             // A language chosen later is read again where the tab bar kept what
             // it last read (a title, a brief, the tab search's prompt): the

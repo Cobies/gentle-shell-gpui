@@ -513,12 +513,11 @@ impl Workspace {
     }
 
     /// Follow Remote access: machines removed from the list, to forget their
-    /// workspaces, and what the servers list, for an open switcher (whatever
-    /// else shows it reads it on each draw).
+    /// workspaces, and the agents the servers list as failed.
     pub(in super::super) fn follow_machines(cx: &mut Context<Self>) -> Subscription {
         cx.observe_global::<remote::Remote>(|this, cx| {
             this.forget_removed_machine_spaces(cx);
-            this.refresh_switcher(cx);
+            this.sync_marks(cx);
         })
     }
 

@@ -1639,7 +1639,7 @@ pub(super) mod tests {
                     running: false,
                     needs_you: false,
                     done_unseen: false,
-                    seen_run: None,
+                    seen_run: 0,
                     todo: None,
                     _subscriptions: Vec::new(),
                 },

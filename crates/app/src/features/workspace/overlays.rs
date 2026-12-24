@@ -59,7 +59,7 @@ impl Workspace {
             .active_session()
             .map(|t| t.read(cx).commands())
             .unwrap_or_default();
-        let workspaces = self.workspace_rows(cx);
+        let workspaces = self.workspace_rows();
         let input = PaletteInput {
             tabs: self.palette_tabs(cx),
             commands,
@@ -95,7 +95,7 @@ impl Workspace {
 
     /// Every workspace as the switcher lists it, in the order the sidebar
     /// draws them, with what its agents do.
-    pub(super) fn workspace_rows(&self, cx: &App) -> Vec<WorkspaceRow> {
+    pub(super) fn workspace_rows(&self) -> Vec<WorkspaceRow> {
         self.workspace_sidebar_order()
             .into_iter()
             .map(|index| (index, &self.spaces[index]))
@@ -104,18 +104,26 @@ impl Workspace {
                 name: space.name.clone(),
                 tabs: space.tabs.len(),
                 current: index == self.current,
-                activity: self.space_activity(space, cx),
+                activity: self.space_activity(space),
             })
             .collect()
     }
 
-    /// An open switcher keeps a copy of [`Self::workspace_rows`]: give it the
-    /// current ones.
-    pub(super) fn refresh_switcher(&self, cx: &mut Context<Self>) {
-        if let Some((Overlay::Palette(view), _)) = &self.overlay {
-            let rows = self.workspace_rows(cx);
-            view.update(cx, |view, cx| view.set_workspaces(rows, cx));
+    /// Bring every pane's "finished" mark up to date, and what an open
+    /// switcher counts with them.
+    pub(super) fn sync_marks(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for pane in self.panes.values_mut() {
+            changed |= pane.sync_mark(cx);
         }
+        if !changed {
+            return;
+        }
+        if let Some((Overlay::Palette(view), _)) = &self.overlay {
+            let rows = self.workspace_rows();
+            view.update(cx, |view, cx| view.set_activity(rows, cx));
+        }
+        cx.notify();
     }
 
     /// Lists keymap file problems (one line each) among the notifications and

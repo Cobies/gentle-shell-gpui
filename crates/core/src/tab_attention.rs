@@ -52,21 +52,6 @@ pub fn row_status(
     }
 }
 
-/// The tab's own state for a slot that draws no failure (compact tiles,
-/// split-pane rows): [`row_status`]'s priority, so a failed agent's unseen
-/// completion shows nothing rather than success.
-pub fn tile_status(
-    needs_you: bool,
-    running: bool,
-    failed: bool,
-    done_unseen: bool,
-) -> Option<TabStatus> {
-    match row_status(needs_you, running, failed, done_unseen)? {
-        RowStatus::Tab(status) => Some(status),
-        RowStatus::Failed => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,27 +90,5 @@ mod tests {
             Some(Tab(TabStatus::DoneUnseen))
         );
         assert_eq!(row_status(false, false, false, false), None);
-    }
-
-    #[test]
-    fn a_slot_without_a_failure_mark_drops_a_failed_completion() {
-        // Needs you and running keep their priority over a failure.
-        assert_eq!(
-            tile_status(true, false, true, true),
-            Some(TabStatus::NeedsYou)
-        );
-        assert_eq!(
-            tile_status(false, true, true, true),
-            Some(TabStatus::Running)
-        );
-        // A failed agent's unseen completion shows no success.
-        assert_eq!(tile_status(false, false, true, true), None);
-        assert_eq!(tile_status(false, false, true, false), None);
-        // Without a failure the completion keeps its mark.
-        assert_eq!(
-            tile_status(false, false, false, true),
-            Some(TabStatus::DoneUnseen)
-        );
-        assert_eq!(tile_status(false, false, false, false), None);
     }
 }

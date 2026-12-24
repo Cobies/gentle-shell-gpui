@@ -328,7 +328,7 @@ impl Workspace {
                 name: space.name.clone().into(),
                 mark: Mark::of(space),
                 current: index == self.current && self.selected_machine.is_none(),
-                activity: self.space_activity(space, cx),
+                activity: self.space_activity(space),
                 tabs: space
                     .tabs
                     .iter()
@@ -536,8 +536,8 @@ impl Workspace {
     }
 
     /// Whether open pane `id` shows a run finished unseen.
-    fn finished_unseen(&self, id: Option<PaneId>, cx: &App) -> bool {
-        id.and_then(|id| self.pane_status(id, cx))
+    fn finished_unseen(&self, id: Option<PaneId>) -> bool {
+        id.and_then(|id| self.pane_status(id))
             == Some(gentle_core::tab_attention::TabStatus::DoneUnseen)
     }
 

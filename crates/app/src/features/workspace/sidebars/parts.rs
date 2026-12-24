@@ -301,7 +301,6 @@ impl Workspace {
                         pane.item.kind,
                         pane.running,
                         pane.needs_you,
-                        self.pane_failed(id, cx),
                         pane.done_unseen,
                     ))
                 })
@@ -310,28 +309,17 @@ impl Workspace {
                 .layout
                 .leaves()
                 .iter()
-                .map(|pane| {
-                    (
-                        None,
-                        saved_title(pane, cx),
-                        pane.kind,
-                        false,
-                        false,
-                        false,
-                        false,
-                    )
-                })
+                .map(|pane| (None, saved_title(pane, cx), pane.kind, false, false, false))
                 .collect(),
         };
         items
             .into_iter()
             .enumerate()
             .map(
-                |(index, (pane, title, kind, running, needs_you, failed, done_unseen))| {
-                    use gentle_core::tab_attention::{TabStatus, tile_status};
+                |(index, (pane, title, kind, running, needs_you, done_unseen))| {
+                    use gentle_core::tab_attention::{TabStatus, tab_status};
                     let selected = entry.shown && pane.is_some() && pane == entry.pane;
-                    // A failed agent's unseen completion shows no success.
-                    let status = tile_status(needs_you, running, failed, done_unseen);
+                    let status = tab_status(needs_you, running, done_unseen);
                     let color = match status {
                         Some(TabStatus::NeedsYou) => ui::warning(),
                         Some(TabStatus::Running) => ui::accent(),

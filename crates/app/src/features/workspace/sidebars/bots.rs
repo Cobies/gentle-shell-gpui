@@ -574,7 +574,7 @@ impl Workspace {
             Doing::NeedsYou => super::expanded_agent_status(false, true, false, cx.reduce_motion()),
             Doing::Starting => super::expanded_agent_status(true, false, false, cx.reduce_motion()),
             Doing::Failed => Some(super::failed_agent_status()),
-            _ => super::session_status(None, self.finished_unseen(open, cx), cx.reduce_motion()),
+            _ => super::session_status(None, self.finished_unseen(open), cx.reduce_motion()),
         };
         let selector = format!("bot-assignment-{id}");
         let tag = format!("bot-assignment-{id}-{}", doing.tag());

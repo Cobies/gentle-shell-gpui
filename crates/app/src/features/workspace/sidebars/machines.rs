@@ -1115,7 +1115,7 @@ impl Workspace {
         // while it waits for you, a red one once it stopped failing, a green
         // one while its open tab finished a run unseen.
         let tone = status.as_ref().map(|status| status.tone);
-        let finished = self.finished_unseen(pane, cx);
+        let finished = self.finished_unseen(pane);
         let indicator = super::session_status(tone, finished, cx.reduce_motion());
         let title = at.title.clone();
         let close_tip: SharedString = match folder {
@@ -3065,6 +3065,255 @@ pub(super) mod launcher_tests {
         );
     }
 
+    /// Issue #586 (review): once its server listed an agent as failed, this
+    /// machine's or another's, the run it finished unseen counts as seen,
+    /// however the failure ends; only a new one marks it again. Ending well,
+    /// sleeping and losing the connection are no failure.
+    #[gpui_kit::test]
+    fn a_listed_failure_consumes_the_finished_mark(cx: &mut TestAppContext) {
+        use super::super::super::{Workspace, isolate_test_homes};
+        use pi_rpc::Incoming;
+        use pi_rpc::remote::relay::{self, Activity, SessionInfo};
+        use remote::{OpenSession, SessionRef};
+        use serde_json::json;
+
+        if isolate_test_homes(
+            "features::workspace::sidebars::machines::launcher_tests::a_listed_failure_consumes_the_finished_mark",
+        ) {
+            return;
+        }
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "gentle-failed-consumes-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+        let _following =
+            cx.update(|_, cx| workspace.update(cx, |_, cx| Workspace::follow_machines(cx)));
+        let listed = |activity| SessionInfo {
+            activity: Some(activity),
+            ..SessionInfo::named("s", "agent")
+        };
+        let (idle, failed) = (vec![listed(Activity::Idle)], vec![listed(Activity::Error)]);
+        let asleep = vec![SessionInfo {
+            hibernated: true,
+            ..listed(Activity::Idle)
+        }];
+        let (studio, hello, _follower) = studio_with_terminals(&mut cx, &dir, idle.clone());
+        let here = SavedMachine::this_machine();
+        cx.update(|_, cx| remote::serve_this_machine(relay_pair().0, idle.clone(), cx));
+        let mut wrong = Vec::new();
+        for machine in [here, studio] {
+            let (desktop, server) = relay_pair();
+            let at = SessionRef {
+                machine: machine.fingerprint.clone(),
+                machine_name: machine.name.clone(),
+                session: "s".into(),
+                title: "agent".into(),
+            };
+            let (pane, agent) = cx.update(|window, cx| {
+                remote::reconnect(&machine.fingerprint, Some(desktop), &hello, cx);
+                workspace.update(cx, |ws, cx| {
+                    ws.on_open_remote_session(&OpenSession(at), window, cx);
+                    (ws.focused_pane().unwrap(), ws.active_session().unwrap())
+                })
+            });
+            // What its server lists of it now, or `None`: it finishes a run.
+            for (what, list, marked) in [
+                ("finished", None, true),
+                ("asleep", Some(&asleep), true),
+                ("ended well", Some(&vec![]), true),
+                ("back", Some(&idle), true),
+                ("failed", Some(&failed), false),
+                ("closed by another client", Some(&vec![]), false),
+                ("finished again", None, true),
+                ("failed again", Some(&failed), false),
+                ("restarted", Some(&idle), false),
+                ("finished after the restart", None, true),
+                (
+                    "failed, its last run still on its way",
+                    Some(&failed),
+                    false,
+                ),
+                ("that run arrives", None, false),
+                ("closed after it", Some(&vec![]), false),
+            ] {
+                if let Some(list) = list {
+                    server.send(&relay::sessions(list)).unwrap();
+                    redraw_until(&mut cx, |cx| {
+                        cx.update(|_, cx| {
+                            let mut machines = remote::get(cx).unwrap().machines().iter();
+                            let known = machines.find(|m| m.saved == machine).unwrap();
+                            known.sessions == *list
+                        })
+                    });
+                } else {
+                    cx.update(|window, cx| {
+                        agent.update(cx, |agent, cx| {
+                            let run = ["agent_start", "agent_settled"]
+                                .map(|kind| Incoming::Event(json!({ "type": kind })));
+                            agent.handle_batch(run, window, cx)
+                        })
+                    });
+                    cx.run_until_parked();
+                }
+                if workspace.read_with(&cx, |ws, _| ws.finished_unseen(Some(pane))) != marked {
+                    wrong.push((machine.name.clone(), what));
+                }
+            }
+            // Out of reach, it keeps the mark it had.
+            server.send(&relay::sessions(&idle)).unwrap();
+            redraw_until(&mut cx, |cx| {
+                cx.update(|_, cx| !remote::failed(&machine.fingerprint, "s", cx))
+            });
+            cx.update(|window, cx| {
+                agent.update(cx, |agent, cx| {
+                    let run = ["agent_start", "agent_settled"]
+                        .map(|kind| Incoming::Event(json!({ "type": kind })));
+                    agent.handle_batch(run, window, cx)
+                });
+                remote::reconnect(&machine.fingerprint, None, &hello, cx);
+            });
+            cx.run_until_parked();
+            if !workspace.read_with(&cx, |ws, _| ws.finished_unseen(Some(pane))) {
+                wrong.push((machine.name.clone(), "out of reach"));
+            }
+        }
+        assert_eq!(wrong, [], "(machine, step) with the other mark");
+    }
+
+    /// Issue #586 (review): a background agent failing changes only what the
+    /// open switcher counts. Enter opens the row selected before, also when
+    /// its session or one above it is gone by then.
+    #[gpui_kit::test]
+    fn a_background_failure_keeps_the_switchers_selection(cx: &mut TestAppContext) {
+        use super::super::super::{Category, Workspace, isolate_test_homes};
+        use pi_rpc::Incoming;
+        use pi_rpc::remote::relay::{self, Activity, SessionInfo};
+        use remote::{OpenSession, SessionRef};
+        use serde_json::json;
+
+        if isolate_test_homes(
+            "features::workspace::sidebars::machines::launcher_tests::a_background_failure_keeps_the_switchers_selection",
+        ) {
+            return;
+        }
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let mut opened = Vec::new();
+        for (gone, own) in [("a", false), ("a", true), ("b", false), ("b", true)] {
+            let dir = Scratch(std::env::temp_dir().join(format!(
+                "gentle-switcher-{gone}-{own}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            )));
+            std::fs::create_dir_all(&dir.0).unwrap();
+            let (workspace, mut cx) =
+                drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+            let _following =
+                cx.update(|_, cx| workspace.update(cx, |_, cx| Workspace::follow_machines(cx)));
+            let all = ["a", "b", "c", "far"].map(|id| SessionInfo::named(id, id));
+            let (studio, hello, _follower) = studio_with_terminals(&mut cx, &dir, all.to_vec());
+            let (desktop, server) = relay_pair();
+            let background = cx.update(|window, cx| {
+                remote::reconnect(&studio.fingerprint, Some(desktop), &hello, cx);
+                workspace.update(cx, |ws, cx| {
+                    if own {
+                        let root = ws.root();
+                        let pane = ws.new_agent_pane(root, None, None, false, window, cx);
+                        let agent = ws.panes[&pane].session.clone().unwrap();
+                        agent.update(cx, |agent, _| {
+                            agent.set_fork_backend(gentle_core::backend::Backend::Command {
+                                prefix: vec!["elsewhere".into()],
+                            })
+                        });
+                        ws.push_pane_tab(pane, window, cx);
+                        return agent;
+                    }
+                    let at = SessionRef {
+                        machine: studio.fingerprint.clone(),
+                        machine_name: studio.name.clone(),
+                        session: "far".into(),
+                        title: "far".into(),
+                    };
+                    ws.on_open_remote_session(&OpenSession(at), window, cx);
+                    ws.active_session().unwrap()
+                })
+            });
+            // Its last list may still be on its way: the switcher opens after.
+            server.send(&relay::sessions(&all)).unwrap();
+            redraw_until(&mut cx, |cx| {
+                cx.update(|_, cx| {
+                    let machines = remote::get(cx).unwrap().machines();
+                    machines
+                        .iter()
+                        .any(|m| m.saved == studio && m.sessions_known())
+                })
+            });
+            let feed = |batch: Vec<Incoming>, cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    background.update(cx, |agent, cx| agent.handle_batch(batch, window, cx))
+                });
+                cx.run_until_parked();
+            };
+            let run = ["agent_start", "agent_settled"];
+            feed(
+                run.map(|kind| Incoming::Event(json!({ "type": kind })))
+                    .into(),
+                &mut cx,
+            );
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.open_palette(Category::Workspaces, window, cx)
+                })
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("palette-activity").is_some(), "finished");
+            // Past the workspace, "Open folder…", the machine and "a".
+            cx.simulate_keystrokes("down down down down");
+
+            let mut left: Vec<_> = all.iter().filter(|s| s.id != gone).cloned().collect();
+            if !own {
+                left.last_mut().unwrap().activity = Some(Activity::Error);
+            }
+            server.send(&relay::sessions(&left)).unwrap();
+            redraw_until(&mut cx, |cx| {
+                cx.update(|_, cx| {
+                    let machines = remote::get(cx).unwrap().machines();
+                    machines
+                        .iter()
+                        .any(|m| m.saved == studio && m.sessions == left)
+                })
+            });
+            if own {
+                feed(vec![Incoming::Exited(Some(7))], &mut cx);
+            }
+            assert!(cx.debug_bounds("palette-activity").is_none(), "it failed");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            let session = workspace.read_with(&cx, |ws, cx| {
+                let agent = ws.active_session().unwrap();
+                let at = agent.read(cx).remote_session().cloned();
+                at.map(|at| at.session)
+            });
+            opened.push((gone, own, session));
+        }
+        opened.retain(|(_, _, session)| session.as_deref() != Some("b"));
+        assert_eq!(opened, [], "(gone, own process) and what Enter opened");
+    }
+
     pub(in crate::features::workspace::sidebars) fn relay_pair() -> (Connection, Connection) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let desktop = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -3210,7 +3459,7 @@ pub(super) mod launcher_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::{App, TestAppContext};
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use pi_rpc::remote::relay::SessionInfo;
 
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
@@ -3218,7 +3467,7 @@ mod tests {
 
     use super::super::super::remote_close;
     use super::super::super::render::tests::drawn_workspace;
-    use super::super::super::{Space, Tab, TabState, Workspace};
+    use super::super::super::{Space, Tab, TabState};
     use super::{Placement, SavedMachine, SessionRef, remote};
     use crate::features::workspaces::{SavedPane, SavedTab};
     use crate::shared::pane::{PaneKind, PaneTree, SplitAxis};
@@ -3255,11 +3504,9 @@ mod tests {
         }
     }
 
-    /// Issue #586 (review): an agent its server, this machine's or another's,
-    /// lists as stopped, failing, shows no success for the run it finished
-    /// unseen: not in its workspace's activity, nor in the horizontal strip,
-    /// also once that server is out of reach. Another pane of its tab that
-    /// finished well still does.
+    /// Issue #586 (review): each pane of a split tab answers for itself. One
+    /// listed as failed before its tab was built shows no success for a run
+    /// of it that arrives late; the other, which finished well, still does.
     #[gpui_kit::test]
     fn a_failed_agents_unseen_run_counts_as_no_success(cx: &mut TestAppContext) {
         use gentle_core::tab_attention::TabStatus;
@@ -3298,75 +3545,41 @@ mod tests {
             error: Some("boom".into()),
             ..listed(id, &root)
         };
-        let here = SavedMachine::this_machine();
-        let far = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@box").unwrap());
-        let hello = pi_rpc::remote::plain::hello();
-        let sessions = vec![broken("broken"), listed("fine", &root), broken("assigned")];
-        cx.update(|_, cx| {
-            remote::serve_this_machine(recorded().0, sessions, cx);
-            remote::serve_machine(far.clone(), recorded().0, &hello, vec![broken("far")], cx);
-        });
-        cx.update(|window, cx| {
-            workspace.update(cx, |ws, cx| {
-                ws.ensure_tab_built(0, 0, window, cx);
-                let pane = |served: &str, ws: &Workspace, cx: &App| {
-                    ws.spaces[0].tabs[0]
-                        .leaves()
-                        .into_iter()
-                        .find(|id| {
-                            ws.pane_agent(*id, cx)
-                                .is_some_and(|agent| agent.read(cx).served() == Some(served))
-                        })
+        let sessions = vec![broken("broken"), listed("fine", &root)];
+        cx.update(|_, cx| remote::serve_this_machine(recorded().0, sessions, cx));
+        let agent = |served: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.ensure_tab_built(0, 0, window, cx);
+                    let agents = ws.spaces[0].tabs[0].leaves().into_iter();
+                    agents
+                        .filter_map(|id| ws.pane_agent(id, cx))
+                        .find(|agent| agent.read(cx).served() == Some(served))
                         .unwrap()
-                };
-                let (broken, fine) = (pane("broken", ws, cx), pane("fine", ws, cx));
-                let seen = |ws: &Workspace, cx: &App| {
-                    (
-                        ws.space_activity(&ws.spaces[0], cx).done,
-                        ws.strip_status(&ws.spaces[0].tabs[0], cx),
-                    )
-                };
-
-                ws.panes.get_mut(&broken).unwrap().done_unseen = true;
-                assert_eq!(seen(ws, cx), (0, None), "the failed agent alone");
-
-                ws.panes.get_mut(&fine).unwrap().done_unseen = true;
-                assert_eq!(
-                    seen(ws, cx),
-                    (1, Some(TabStatus::DoneUnseen)),
-                    "the other pane finished without failing"
-                );
-
-                // Another machine's session, and a bot's assignment here.
-                ws.panes.get_mut(&fine).unwrap().done_unseen = false;
-                let mut wrong = Vec::new();
-                for (saved, session) in [(&far, "far"), (&here, "assigned")] {
-                    let at = SessionRef {
-                        machine: saved.fingerprint.clone(),
-                        machine_name: saved.name.clone(),
-                        session: session.into(),
-                        title: session.into(),
-                    };
-                    ws.open_relay_session(at, true, window, cx);
-                    let pane = ws.focused_pane().unwrap();
-                    for reachable in [true, false] {
-                        if !reachable {
-                            remote::reconnect(&saved.fingerprint, None, &hello, cx);
-                        }
-                        let pane = ws.panes.get_mut(&pane).unwrap();
-                        assert!(pane.session.is_some());
-                        pane.done_unseen = true;
-                        let strip = ws.strip_status(ws.tab().unwrap(), cx);
-                        let done = ws.space_activity(&ws.spaces[0], cx).done;
-                        if (done, strip) != (0, None) {
-                            wrong.push((session, reachable));
-                        }
-                    }
-                    ws.panes.get_mut(&pane).unwrap().done_unseen = false;
-                }
-                assert_eq!(wrong, [], "(session, its server in reach) shown finished");
+                })
             })
-        });
+        };
+        for (served, want) in [
+            ("broken", (0, None)),
+            ("fine", (1, Some(TabStatus::DoneUnseen))),
+        ] {
+            let agent = agent(served, &mut cx);
+            cx.update(|window, cx| {
+                agent.update(cx, |agent, cx| {
+                    let run = ["agent_start", "agent_settled"]
+                        .map(|kind| pi_rpc::Incoming::Event(serde_json::json!({ "type": kind })));
+                    agent.handle_batch(run, window, cx)
+                })
+            });
+            cx.run_until_parked();
+            let seen = workspace.read_with(&cx, |ws, _| {
+                (
+                    ws.space_activity(&ws.spaces[0]).done,
+                    ws.strip_status(&ws.spaces[0].tabs[0]),
+                )
+            });
+            assert_eq!(seen, want, "{served} finished");
+        }
     }
 
     /// A machine's connection whose other end records each message sent.

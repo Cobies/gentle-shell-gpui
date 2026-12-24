@@ -236,7 +236,7 @@ impl Category {
 }
 
 /// A workspace as the switcher lists it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct WorkspaceRow {
     /// Index in the window's workspace list.
     pub index: usize,
@@ -454,14 +454,17 @@ impl PaletteView {
     }
 
     /// The workspaces changed while the switcher is open (an agent started,
-    /// finished or asked something): re-list them in place. The same ones
-    /// cost nothing: any message of a server may bring them.
+    /// finished or asked something): re-list them in place.
     pub fn set_workspaces(&mut self, workspaces: Vec<WorkspaceRow>, cx: &mut Context<Self>) {
-        if self.workspaces == workspaces {
-            return;
-        }
         self.workspaces = workspaces;
         self.refresh_rows(cx);
+        cx.notify();
+    }
+
+    /// Only what their agents do changed: the rows stay, and with them the
+    /// one Enter runs.
+    pub fn set_activity(&mut self, workspaces: Vec<WorkspaceRow>, cx: &mut Context<Self>) {
+        self.workspaces = workspaces;
         cx.notify();
     }
 }
