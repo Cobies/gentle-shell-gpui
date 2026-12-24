@@ -2693,6 +2693,8 @@
   "phone.ui.profiles_not_applied": "“{profile}” wasn’t applied.",
   "phone.ui.profiles_not_applied_why": "“{profile}” wasn’t applied: {error}",
   "phone.ui.profiles_busy_apply": "Not applied: Gentle Shell is applying a profile right now. Try again once it finishes.",
+  "phone.ui.profiles_confirm_apply": "“{profile}” wasn’t applied: Gentle Shell asks for a confirmation the phone can’t give. Confirm it on {machine}.",
+  "phone.ui.profiles_unreadable": "Gentle Shell there can’t read its profiles file (profiles.json).",
   "phone.ui.profiles_lost_apply": "The answer was lost, so it isn’t known whether this session uses “{profile}”. Nothing was tried again.",
   "workspace.machines.section": "Machines",
   "workspace.machines.add": "Add a machine",
