@@ -2726,7 +2726,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   });
   // An image that loads makes its message taller, with no scroll to say so.
   tx.addEventListener('load', () => {
-    if (!c.stick && boxed()) measure();
+    if (!c.stick && !pending && boxed()) measure();
   }, true);
   // A question card, the keyboard or the composer growing resizes the transcript.
   const resized = new ResizeObserver(() => {

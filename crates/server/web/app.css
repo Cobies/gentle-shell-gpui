@@ -99,6 +99,10 @@ html.tight .queued, html.tight .stopwrap, html.tight .composer .thumbs, html.tig
 /* At that size the transcript's own vertical padding (6 + 12 px) would push
    the one-row composer under the keyboard: the composer ends at the bottom. */
 html.tight .tx { padding-top: 0; padding-bottom: 0 }
+/* A question being answered and the composer do not both fit there, nor with
+   the composer at the top: the question has the room until its field is left. */
+html.tight .asks:focus-within ~ .composer { display: none }
+html.blind .asks:focus-within ~ .composer, html.blind .asks.answering ~ .composer { display: none }
 body {
   background: var(--panel);
   color: var(--fg);

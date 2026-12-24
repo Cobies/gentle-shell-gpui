@@ -753,6 +753,10 @@ test('with the composer at the top the header, strip and task pill yield, and a 
   // The question answered there scrolls inside what the keyboard leaves in sight.
   assert.match(rule('html.blind .asks:focus-within'), /max-height: 110px/);
   assert.equal(rule('html.blind .asks.answering'), rule('html.blind .asks:focus-within'));
+  // Both do not fit: the composer steps aside while a question is being answered.
+  for (const answering of ['html.blind .asks:focus-within', 'html.blind .asks.answering', 'html.tight .asks:focus-within']) {
+    assert.equal(rule(`${answering} ~ .composer`), ' display: none ', answering);
+  }
   for (const near of ['html.blind .asks', 'html.blind .stopwrap', 'html.blind .queued']) assert.match(rule(near), /order: -1/, near);
   for (const hidden of ['html.blind .convhead', 'html.blind .strip', 'html.blind .todo-pill']) assert.match(rule(hidden), /display: none/, hidden);
   assert.match(rule('html.blind .sheet-back'), /align-items: flex-start/);
@@ -4739,6 +4743,17 @@ test('a late scroll from a clamped restoration keeps where the reader was', asyn
   size.box = 700;
   resize();
   assert.equal(tx.scrollTop, 200, 'the late event did not replace the saved position');
+});
+
+test('an image that loads while restoration is clamped keeps where the reader was', async (t) => {
+  const { tx, size, resize } = await shortTranscript(t);
+  size.box = 950;
+  resize();
+  assert.equal(tx.scrollTop, 0, 'the saved position is out of reach');
+  await tx.fire('load');
+  size.box = 700;
+  resize();
+  assert.equal(tx.scrollTop, 200, 'the image did not replace the saved position');
 });
 
 test('a reader scroll while restoration is clamped sets a new position', async (t) => {
