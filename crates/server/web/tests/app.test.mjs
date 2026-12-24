@@ -5732,6 +5732,51 @@ test('a text refused after its conversation was opened again reaches that screen
   assert.equal(classed(root, 'act')[0].dataset.mode, 'send');
 });
 
+test('a text that comes back while another is being sent waits for it, so the one sent is not kept', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { root } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });
+  let answered;
+  t.mock.method(globalThis, 'fetch', async (path) => (path === 'api/command' ? new Promise((resolve) => { answered = () => resolve(answer({ success: true })); }) : answer({})));
+  const composer = classed(root, 'composer')[0];
+  const field = byTag(composer, 'TEXTAREA')[0];
+  field.value = 'new';
+  const sending = composer.fire('submit');
+  await settle();
+  app.state.unsent.set('m\ns1', ['old']);
+  t.mock.timers.tick(1000);
+  assert.equal(field.value, 'new');
+  answered();
+  await sending;
+  await settle();
+  t.mock.timers.tick(1000);
+  assert.equal(field.value, 'old');
+});
+
+test('a draft typed while the agent restarts is kept on leaving, and the command is not', async (t) => {
+  const { root, view } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });
+  t.mock.method(globalThis, 'fetch', async (path) => (path === 'api/restart' ? new Promise(() => {}) : answer({})));
+  const composer = () => classed(root, 'composer')[0];
+  const field = () => byTag(composer(), 'TEXTAREA')[0];
+  let visit = view;
+  for (const [typed, kept] of [['/reload', ''], ['next task', 'next task']]) {
+    field().value = '/reload';
+    composer().fire('submit');
+    await settle();
+    field().value = typed;
+    visit.leave();
+    visit = app.conversation('m', 's1');
+    assert.equal(field().value, kept);
+  }
+  visit.leave();
+});
+
+test('Send now says why when the queue can’t be taken out', async (t) => {
+  const { root } = await queuedOf(t, { steering: ['one'] }, (x) => (x.type === 'clear_queue' ? refusal('not now') : answer({})));
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.match(root.textContent, /not now/);
+});
+
 test('what is typed and not sent waits for the next visit, and what was sent does not', async (t) => {
   let answered;
   const { root, view } = conversationOf(t, { id: 's1', state: 'idle', title: 'Idle', cwd: '/work/x' });

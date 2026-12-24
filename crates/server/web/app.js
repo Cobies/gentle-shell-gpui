@@ -3280,7 +3280,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   function takeUnsent() {
     const id = key(machineId, sessionId);
     const texts = state.unsent.get(id);
-    if (left || !texts) return;
+    if (left || !texts || c.sending) return; // the text on its way is still in the composer
     state.unsent.delete(id);
     putAhead(texts);
     drawAct();
@@ -3345,7 +3345,10 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     stopError.textContent = '';
     drawChrome();
     // A queue that can't be taken out stays: Pi goes on with it, nothing is lost.
-    const messages = await clearQueue().catch(() => []);
+    const messages = await clearQueue().catch((error) => {
+      if (sendQueued) stopError.textContent = error.message;
+      return [];
+    });
     const texts = messages.map(({ text }) => text);
     let kept = texts;
     let stopped = false;
@@ -3379,6 +3382,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       return;
     }
     c.sending = true;
+    c.sendingText = '/reload';
     c.reloading = true;
     drawChrome();
     try {
@@ -3389,6 +3393,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       sendError.textContent = ui('reload_failed', { error: error.message });
     }
     c.sending = false;
+    c.sendingText = null;
     c.reloading = false;
     drawChrome();
   }
@@ -4000,7 +4005,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     leave() {
       left = true;
       // Not the text on its way: it comes back only if it is refused.
-      if (input.value.trim() && input.value.trim() !== c.sendingText && !c.reloading) putAhead([input.value]);
+      if (input.value.trim() && input.value.trim() !== c.sendingText) putAhead([input.value]);
       live.close();
       stopTick();
       stopPoll();
