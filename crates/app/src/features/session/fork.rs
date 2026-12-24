@@ -225,6 +225,7 @@ impl ForkView {
                     match response {
                         Ok(data) => {
                             let text = data["text"].as_str().unwrap_or_default().to_owned();
+                            agent.leave_conversation(conversation + 1, conversation);
                             agent.reset_conversation();
                             agent.session_file = None;
                             agent.reset_desktop_channel();

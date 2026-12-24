@@ -1146,6 +1146,14 @@ impl SessionView {
         }
     }
 
+    /// The switch counted as conversation `asked` happened: a run that
+    /// finished while it was pending is of the one `before` it.
+    pub(super) fn leave_conversation(&mut self, asked: u64, before: u64) {
+        if self.last_finished.1 >= asked {
+            self.last_finished.1 = before;
+        }
+    }
+
     /// A remote session's snapshot, on attaching or attaching again: its
     /// conversation and state replace the tab's (its open questions follow
     /// as UI requests), and the rest is asked through the session. Its
@@ -1682,6 +1690,7 @@ impl SessionView {
             if let Some(data) = this.report(result)
                 && data["cancelled"] != true
             {
+                this.leave_conversation(asked, before);
                 this.reset_conversation();
                 this.reset_desktop_channel();
                 this.refresh_state(cx);
@@ -1714,6 +1723,7 @@ impl SessionView {
                 this.backend.pending_session = None;
             }
             if switched {
+                this.leave_conversation(asked, before);
                 this.reset_conversation();
                 this.session_file = Some(path);
                 this.reset_desktop_channel();

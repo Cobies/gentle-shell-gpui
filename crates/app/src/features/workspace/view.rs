@@ -1596,7 +1596,8 @@ pub(super) mod tests {
         }
 
         /// It answers `get_state` with `state` and a switch with `switch`
-        /// (refused without that file), once `go` is there.
+        /// (refused without that file) once `go` is there, and the switch
+        /// after that with `then`, if any.
         const BACKEND: &str = r#"PATH=/usr/bin:/bin
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -1606,7 +1607,8 @@ while IFS= read -r line; do
     *'"get_fork_messages"'*) data='{"messages":[{"entryId":"e","text":"hello"}]}' ;;
     *'"new_session"'*|*'"switch_session"'*|*'"fork"'*)
       while [ ! -e "$1/go" ]; do sleep 0.01; done
-      data=$(cat "$1/switch" 2>/dev/null) || { ok=false; data='{}'; } ;;
+      data=$(cat "$1/switch" 2>/dev/null) || { ok=false; data='{}'; }
+      [ ! -e "$1/then" ] || mv "$1/then" "$1/switch" ;;
   esac
   printf '{"type":"response","id":"%s","success":%s,"error":"refused","data":%s}\n' "$id" "$ok" "$data"
 done"#;
@@ -1690,6 +1692,35 @@ done"#;
                 self.settle();
                 std::fs::rename(self.dir.0.join("go"), self.dir.0.join("gone")).unwrap();
             }
+            /// Ask for another conversation: `/new`, a `/resume` or a fork.
+            fn ask(&mut self, how: &str) {
+                let session = self.session.clone();
+                match how {
+                    "new" => session.update_in(&mut self.cx, |view, window, cx| {
+                        view.new_session(window, cx)
+                    }),
+                    "resume" => session.update(&mut self.cx, |view, cx| {
+                        view.open_session("other".into(), cx)
+                    }),
+                    _ => {
+                        let workspace = self.workspace.clone();
+                        self.cx.update(|window, cx| {
+                            let view = cx.new(|cx| ForkView::new(session, window, cx));
+                            view.update(cx, |view, cx| view.load(cx));
+                            let quiet = cx.subscribe(&view, |_, _: &ForkEvent, _| {});
+                            workspace.update(cx, |ws, _| {
+                                ws.overlay = Some((Overlay::Fork(view), quiet))
+                            });
+                        });
+                        self.settle();
+                        for button in ["fork-message-0", "fork-create"] {
+                            self.draw();
+                            let at = self.cx.debug_bounds(button).expect(button).center();
+                            self.cx.simulate_click(at, gpui_kit::Modifiers::none());
+                        }
+                    }
+                }
+            }
             fn draw(&mut self) {
                 self.cx.run_until_parked();
                 self.cx.update(|window, cx| {
@@ -1753,31 +1784,7 @@ done"#;
             if let Some(answer) = answer {
                 agent.write("switch", answer);
             }
-            let session = agent.session.clone();
-            match ask {
-                "new" => session.update_in(&mut agent.cx, |view, window, cx| {
-                    view.new_session(window, cx)
-                }),
-                "resume" => session.update(&mut agent.cx, |view, cx| {
-                    view.open_session("other".into(), cx)
-                }),
-                _ => {
-                    let workspace = agent.workspace.clone();
-                    agent.cx.update(|window, cx| {
-                        let view = cx.new(|cx| ForkView::new(session, window, cx));
-                        view.update(cx, |view, cx| view.load(cx));
-                        let quiet = cx.subscribe(&view, |_, _: &ForkEvent, _| {});
-                        workspace
-                            .update(cx, |ws, _| ws.overlay = Some((Overlay::Fork(view), quiet)));
-                    });
-                    agent.settle();
-                    for button in ["fork-message-0", "fork-create"] {
-                        agent.draw();
-                        let at = agent.cx.debug_bounds(button).expect(button).center();
-                        agent.cx.simulate_click(at, gpui_kit::Modifiers::none());
-                    }
-                }
-            }
+            agent.ask(ask);
             assert_eq!(agent.shown(), (false, 2), "{what}: asked");
             agent.write("go", "");
             agent.settle();
@@ -1798,6 +1805,57 @@ done"#;
             agent.shown(),
             (true, 0),
         ));
+
+        for (what, later, ask) in [
+            (
+                "3. A finishes before its /new succeeds",
+                "3. /new's own run",
+                "new",
+            ),
+            (
+                "3. A finishes before its /resume succeeds",
+                "3. /resume's own run",
+                "resume",
+            ),
+            (
+                "3. A finishes before its fork succeeds",
+                "3. the fork's own run",
+                "fork",
+            ),
+        ] {
+            let mut agent = Agent::new(cx);
+            agent.new_session("a");
+            agent.ask(ask);
+            agent.finish();
+            agent.write("state", r#"{"sessionId":"b","sessionFile":"b"}"#);
+            agent.write("go", "");
+            agent.settle();
+            rows.push((what, agent.shown(), (false, 2)));
+            agent.finish();
+            rows.push((later, agent.shown(), (true, 2)));
+        }
+
+        let mut agent = Agent::new(cx);
+        agent.write("switch", r#"{"cancelled":false}"#);
+        agent.write("then", r#"{"cancelled":true}"#);
+        agent.ask("new");
+        agent.ask("new");
+        agent.finish();
+        agent.write("go", "");
+        agent.settle();
+        rows.push((
+            "3. A finishes before two /new, the second cancelled",
+            agent.shown(),
+            (false, 1),
+        ));
+
+        let mut agent = Agent::new(cx);
+        agent.new_session("other");
+        agent.finish();
+        agent.write("go", "");
+        agent.ask("resume");
+        agent.settle();
+        rows.push(("3. /resume of the one shown", agent.shown(), (true, 1)));
 
         let mut agent = Agent::new(cx);
         agent.feed([Agent::snapshot("a", "hello")]);
