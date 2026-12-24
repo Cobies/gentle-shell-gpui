@@ -2980,6 +2980,7 @@ pub(super) mod launcher_tests {
     /// Issue #586 (review): an agent that finished unseen fails while idle,
     /// which only its server's list tells, this machine's or another's: the
     /// open workspace switcher stops saying "finished" by itself.
+    #[cfg(unix)]
     #[gpui_kit::test]
     fn a_listed_failure_reaches_the_open_switcher(cx: &mut TestAppContext) {
         use super::super::super::{Category, Workspace, isolate_test_homes};
@@ -3069,6 +3070,7 @@ pub(super) mod launcher_tests {
     /// machine's or another's, the run it finished unseen counts as seen,
     /// however the failure ends; only a new one marks it again. Ending well,
     /// sleeping and losing the connection are no failure.
+    #[cfg(unix)]
     #[gpui_kit::test]
     fn a_listed_failure_consumes_the_finished_mark(cx: &mut TestAppContext) {
         use super::super::super::{Workspace, isolate_test_homes};
