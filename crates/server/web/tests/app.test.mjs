@@ -4228,15 +4228,52 @@ test('opening a thought reveals its beginning, and the transcript stays there', 
   assert.equal(tx.scrollTop, 780, 'folding does not force a scroll');
 });
 
-test('a thought is cut at 16 KB, from a snapshot or as it is written, and an empty one shows nothing', async (t) => {
+test('a thought is cut at 16,000 characters, never in half of one, from a snapshot or as it is written, and an empty one shows nothing', async (t) => {
   const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Long', cwd: '/work/x' });
   const answered = { role: 'assistant', content: [...thinking(' ').content, { type: 'text', text: 'Done.' }] };
   stream.fire('snapshot', { messages: [thinking('a'.repeat(20000)), answered, thinking('')], state: { isStreaming: true }, questions: [] });
   stream.fire('record', { type: 'message_start', message: { role: 'assistant', content: [] } });
   for (let i = 0; i < 5; i++) thinks(stream, 'thinking_delta', { delta: 'b'.repeat(5000) });
   await settle();
-  assert.deepEqual(thoughtsOf(root), [[`${'a'.repeat(16 * 1024)}…`, 'false'], [`${'b'.repeat(16 * 1024)}…`, 'true']]);
+  assert.deepEqual(thoughtsOf(root), [[`${'a'.repeat(16_000)}…`, 'false'], [`${'b'.repeat(16_000)}…`, 'true']]);
   assert.deepEqual(classed(root, 'say').map((el) => ofClass(el, 'thought').length), [1, 0, 1]);
+});
+
+test('a character that takes two places is not cut in half', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'idle', title: 'Long', cwd: '/work/x' });
+  stream.fire('snapshot', { messages: [thinking(`a${'🙂'.repeat(9000)}`)], state: {}, questions: [] });
+  await settle();
+  assert.ok(thoughtsOf(root)[0][0].endsWith('🙂…'));
+});
+
+test('a thought written whole folds at once, and keeps the focus while its message goes on', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Long', cwd: '/work/x' });
+  stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
+  stream.fire('record', { type: 'message_start', message: { role: 'assistant', content: [] } });
+  thinks(stream, 'thinking_delta', { delta: 'why' });
+  thinks(stream, 'thinking_end', { content: 'why' });
+  await settle();
+  assert.deepEqual(thoughtsOf(root), [['why', 'false']]);
+  assert.equal(textOf(ofClass(thoughtRows(root)[0], 'eyebrow')[0]), 'Thought');
+  const before = thoughtRows(root)[0];
+  before.focus();
+  await before.click();
+  thinks(stream, 'text_delta', { contentIndex: 1, delta: 'So' });
+  await settle();
+  const [after] = thoughtRows(root);
+  assert.notEqual(after, before, 'its message was drawn again');
+  assert.equal(document.activeElement, after);
+  assert.equal(after.getAttribute('aria-expanded'), 'true');
+});
+
+test('thoughts and text show in the order they were written, and hidden thoughts leave the text as one', async (t) => {
+  t.after(() => app.showThoughts(true));
+  const content = [{ type: 'text', text: 'Before.' }, { type: 'thinking', thinking: 'Reason' }, { type: 'text', text: 'After.' }, { type: 'text', text: 'End.' }];
+  const parts = () => app.renderItem({ kind: 'assistant', id: 'say-0', blocks: app.blocksOf(content), streaming: false, error: null }).children;
+  page(t);
+  assert.deepEqual(parts().map(textOf), ['Before.', 'ThoughtReason', 'After.End.']);
+  app.showThoughts(false);
+  assert.equal(parts().length, 1);
 });
 
 test('a thought opened stays open under an earlier page and in a snapshot that starts at the same place, and opens no other', async (t) => {
@@ -4754,6 +4791,25 @@ test('a switch whose answer is lost shows what the session has now', async (t) =
   await settle();
   assert.match(textOf(sheetBodyOf(env)), /Couldn’t resume it/);
   assert.equal(env.streams().length, 2, 'a fresh stream');
+});
+
+test('a switch whose answer is lost opens no thought of the conversation it may have opened', async (t) => {
+  const env = await slashOf(t, { desktop: (method) => {
+    if (method === 'switch_session') throw new TypeError('network');
+    return listing(past('b'));
+  } });
+  const says = async (text) => {
+    env.streams().at(-1).fire('snapshot', { messages: [thinking(text)], state: {}, questions: [] });
+    await settle();
+  };
+  await says('of this one');
+  await thoughtRows(env.root)[0].click();
+  assert.deepEqual(thoughtsOf(env.root), [['of this one', 'true']]);
+  await env.submit('/resume');
+  await byTag(sheetBodyOf(env), 'BUTTON').find((b) => hasClass(b, 'opt')).click();
+  await settle();
+  await says('of another');
+  assert.deepEqual(thoughtsOf(env.root), [['of another', 'false']]);
 });
 
 test('after a switch whose answer is lost, the conversation marked before can be picked again', async (t) => {

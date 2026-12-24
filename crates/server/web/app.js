@@ -1698,17 +1698,19 @@ function imagesOf(content) {
     .map((b) => (present(b.data) ? { mimeType: b.mimeType, data: b.data } : { mimeType: b.mimeType, ref: b.ref }));
 }
 
-function blocksOf(content) {
+export function blocksOf(content) {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   return (Array.isArray(content) ? content : []).map((b) => (b?.type === 'thinking' ? thoughtOf(b.thinking) : { type: b?.type, text: b?.text || '' }));
 }
 
-// The most of one thought's text the phone keeps.
-const THOUGHT_LIMIT = 16 * 1024;
+// The most characters of one thought the phone keeps.
+const THOUGHT_LIMIT = 16_000;
 
-function thoughtOf(text) {
+// `done` once it is written whole, though its message goes on.
+function thoughtOf(text, done = false) {
   const whole = String(text || '');
-  return { type: 'thinking', text: whole.length > THOUGHT_LIMIT ? `${whole.slice(0, THOUGHT_LIMIT)}…` : whole };
+  // Never half of a character that takes two places.
+  return { type: 'thinking', done, text: whole.length > THOUGHT_LIMIT ? `${whole.slice(0, THOUGHT_LIMIT).replace(/[\uD800-\uDBFF]$/, '')}…` : whole };
 }
 
 function diffCounts(diff) {
@@ -1930,7 +1932,7 @@ export function showThoughts(shown) {
 // and a tap shows the rest.
 function thoughtRow(text, key, live, expanded, reveal) {
   const button = h('button', {
-    class: 'thought', type: 'button',
+    class: 'thought', type: 'button', 'data-key': `thought-${key}`,
     onclick: () => {
       if (live) return;
       const open = !expanded.delete(key);
@@ -2079,13 +2081,24 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
     case 'user':
       return h('div', { class: 'prompt' }, h('div', { class: 'prompt-body' }, h('span', {}, item.text), imageStrip(item.images, ctx.fetchImage, item.held)));
     case 'assistant': {
-      const text = item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
-      const thoughts = !thoughtsShown() ? [] : item.blocks.map((b, i) => (b.type === 'thinking' && b.text.trim()
-        ? thoughtRow(b.text.trim(), `${item.id}-${i}`, item.streaming && i === item.blocks.length - 1, expanded, ctx.reveal) : null)).filter(Boolean);
-      if (!text && !item.error && !thoughts.length) return h('span', { hidden: true });
-      return h('div', { class: 'say' }, thoughts, text || item.error ? h('div', { class: 'md' },
-        text ? markdown(text) : null,
-        item.error ? h('p', { class: 'fail' }, item.error) : null) : null);
+      // Thoughts and text in the order they were written, the text between two
+      // thoughts as one.
+      const parts = [];
+      let texts = [];
+      const say = (error) => {
+        const text = texts.join('\n\n').trim();
+        texts = [];
+        if (text || error) parts.push(h('div', { class: 'md' }, text ? markdown(text) : null, error ? h('p', { class: 'fail' }, error) : null));
+      };
+      const shown = thoughtsShown();
+      item.blocks.forEach((b, i) => {
+        if (b.type === 'text') texts.push(b.text);
+        if (b.type !== 'thinking' || !shown || !b.text.trim()) return;
+        say();
+        parts.push(thoughtRow(b.text.trim(), `${item.id}-${i}`, item.streaming && !b.done && i === item.blocks.length - 1, expanded, ctx.reveal));
+      });
+      say(item.error);
+      return parts.length ? h('div', { class: 'say' }, parts) : h('span', { hidden: true });
     }
     case 'tool':
       if (item.surface && ctx.surfaces?.get(item.surface)) {
@@ -2424,7 +2437,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
             if (block.type !== 'thinking') item.blocks[at] = thoughtOf(update.delta);
             else if (block.text.length <= THOUGHT_LIMIT) item.blocks[at] = thoughtOf(block.text + (update.delta || ''));
             break;
-          case 'thinking_end': if (block.type !== 'thinking' || update.content) item.blocks[at] = thoughtOf(update.content); break;
+          case 'thinking_end': item.blocks[at] = thoughtOf(update.content || (block.type === 'thinking' ? block.text : ''), true); break;
           default: break;
         }
         touch(item);
@@ -2883,7 +2896,11 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       for (const item of c.dirty) {
         const node = renderItem(item, expanded, rctx);
         if (item.el?.isConnected) {
+          // A thought keeps the keyboard's focus while its message goes on.
+          const focused = document.activeElement;
+          const key = focused && item.el.contains(focused) ? focused.getAttribute('data-key') : null;
           item.el.replaceWith(node);
+          if (key) [...node.querySelectorAll('.thought')].find((el) => el.getAttribute('data-key') === key)?.focus({ preventScroll: true });
         } else {
           tx.append(node);
         }
@@ -3204,6 +3221,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
           // Not refused but unanswered: it may have switched all the same, so
           // none of them is known to be the current one.
           if (error.status !== 200) {
+            expanded.clear();
             replaced();
             for (const known of entries) known.current = false;
             list.replaceChildren(...entries.map(row));
