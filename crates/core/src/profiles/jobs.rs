@@ -103,7 +103,7 @@ fn entry(draft: &Routing, key: &str) -> RouteEntry {
 
 /// Whether `key` can have an effort of its own: the orchestrator only with a
 /// model of its own.
-fn takes_effort(draft: &Routing, key: &str) -> bool {
+pub fn takes_effort(draft: &Routing, key: &str) -> bool {
     key != ORCHESTRATOR || entry(draft, key).model.is_some()
 }
 

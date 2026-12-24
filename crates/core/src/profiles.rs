@@ -27,7 +27,7 @@ pub use agents::{
 };
 pub use jobs::{
     Job, JobRoute, Shared, agent_jobs, changed_jobs, fast_state, job_route, set_fast, set_model,
-    set_thinking, shared_model, shared_thinking,
+    set_thinking, shared_model, shared_thinking, takes_effort,
 };
 pub use library::{
     GroupRow, LIBRARY_TWO_PANES, LibraryRow, ProfileGroup, group_profiles, in_use,
@@ -38,7 +38,7 @@ pub use routing::{
     ModelChoice, ORCHESTRATOR, RouteEntry, Routing, THINKING_LEVELS, clamp_level,
     format_model_price, format_selection, group_by_provider, is_review_role, is_thinking_level,
     normalize_entry, normalize_model_id, normalize_routing, normalized_json, parse_model_ref,
-    sort_like_shell,
+    sort_like_shell, thinking_levels,
 };
 pub use store::{
     Drops, OrchestratorMode, PROFILE_EXPORT_FILE, ProfileExport, ProfilesFile, bootstrap_profiles,

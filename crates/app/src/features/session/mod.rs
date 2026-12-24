@@ -1190,16 +1190,14 @@ impl SessionView {
         models
     }
 
-    pub fn model_choices(&self) -> Vec<(String, String, String, bool)> {
+    pub fn model_choices(&self) -> Vec<gentle_core::profiles::ModelChoice> {
         self.ordered_models()
-            .iter()
-            .map(|m| {
-                (
-                    m.provider.clone(),
-                    m.id.clone(),
-                    m.name.clone(),
-                    m.reasoning,
-                )
+            .into_iter()
+            .map(|m| gentle_core::profiles::ModelChoice {
+                provider: m.provider,
+                id: m.id,
+                name: m.name,
+                thinking_levels: m.thinking_levels,
             })
             .collect()
     }
