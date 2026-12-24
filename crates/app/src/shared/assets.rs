@@ -29,6 +29,8 @@ gpui_kit::assets::icon_assets!(
         OctagonX,
         Columns2,
         Rows2,
+        // Profiles → the compact list toggle while it's on.
+        Rows3,
         GripHorizontal,
         Pencil,
         Bot,

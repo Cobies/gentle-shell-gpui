@@ -3,14 +3,15 @@
 //! Duplicate, Rename and Delete buttons.
 
 use crate::shared::button::ActionButton;
-use gentle_core::profiles::PinRead;
+use gentle_core::profiles::{PinRead, matching_profiles};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::features::profiles::{Leave, NameMode, ProfilesView};
+use crate::features::profiles::row::{AccountTone, row_marks};
+use crate::features::profiles::{Leave, NameMode, ProfilesView, compact};
 use crate::shared::language;
 use crate::shared::ui;
 use crate::shared::ui::ScrollArea as _;
@@ -24,6 +25,10 @@ impl ProfilesView {
         };
         let has_selection = self.selected.is_some();
         let count = self.file.profiles.len();
+        let compact = self.compact;
+        let query = self.profile_search.read(cx).value();
+        let matching = matching_profiles(&self.file.profiles, &query);
+        let no_match = matching.is_empty() && !query.trim().is_empty();
         v_flex()
             .w(rems(210. / 16.))
             .flex_none()
@@ -46,23 +51,66 @@ impl ProfilesView {
                             .child(count.to_string()),
                     )
                     .child(
-                        ActionButton::new("profile-import")
-                            .xsmall()
-                            .ghost()
-                            .icon(Icon::new(IconName::Download))
-                            .tooltip(language::text(cx, "profiles.list.import"))
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.import_profile(cx))),
-                    )
-                    .child(
-                        ActionButton::new("profile-export")
-                            .xsmall()
-                            .ghost()
-                            .icon(Icon::new(IconName::Upload))
-                            .tooltip(language::text(cx, "profiles.list.export"))
-                            .disabled(self.busy || !has_selection)
-                            .on_click(cx.listener(|this, _, _, cx| this.export_profile(cx))),
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .child(
+                                ActionButton::new("profile-compact")
+                                    .xsmall()
+                                    .ghost()
+                                    .selected(compact)
+                                    .icon(Icon::new(if compact {
+                                        IconName::Rows3
+                                    } else {
+                                        IconName::Rows2
+                                    }))
+                                    .tooltip(language::text(
+                                        cx,
+                                        if compact {
+                                            "profiles.list.comfortable"
+                                        } else {
+                                            "profiles.list.compact"
+                                        },
+                                    ))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_compact(cx)),
+                                    ),
+                            )
+                            .child(
+                                ActionButton::new("profile-import")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Download))
+                                    .tooltip(language::text(cx, "profiles.list.import"))
+                                    .disabled(self.busy)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.import_profile(cx)),
+                                    ),
+                            )
+                            .child(
+                                ActionButton::new("profile-export")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Upload))
+                                    .tooltip(language::text(cx, "profiles.list.export"))
+                                    .disabled(self.busy || !has_selection)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.export_profile(cx)),
+                                    ),
+                            ),
                     ),
+            )
+            .child(
+                h_flex().px_2().pb_1p5().child(
+                    ui::field()
+                        .flex_1()
+                        .min_w_0()
+                        .h(rems(30. / 16.))
+                        // The field's own Cut/Copy/Paste menu is the only one.
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
+                        .child(Input::new(&self.profile_search).appearance(false).small()),
+                ),
             )
             .child(
                 div()
@@ -75,26 +123,143 @@ impl ProfilesView {
                     .child(
                         v_flex()
                             .gap_0p5()
-                            .children(self.file.profiles.iter().enumerate().map(
-                                |(ix, (name, config))| {
-                                    let selected = self.selected.as_deref() == Some(name.as_str());
-                                    let active = self.file.active.as_deref() == Some(name.as_str());
-                                    let in_session =
-                                        self.in_session.as_deref() == Some(name.as_str());
-                                    let pinned = pin_winner.as_deref() == Some(name.as_str());
-                                    let is_declared = declared.as_deref() == Some(name.as_str());
-                                    let roles = config.roles().count();
-                                    let account = self.claude_accounts.as_ref().and_then(|a| {
-                                        a.account_for(name).map(|account| {
-                                            (
-                                                language::text(cx, "profiles.list.claude_account")
-                                                    .replace("{}", account),
-                                                a.is_configured(account),
+                            .children(matching.into_iter().map(|ix| {
+                                let (name, config) = &self.file.profiles[ix];
+                                let selected = self.selected.as_deref() == Some(name.as_str());
+                                let active = self.file.active.as_deref() == Some(name.as_str());
+                                let in_session = self.in_session.as_deref() == Some(name.as_str());
+                                let pinned = pin_winner.as_deref() == Some(name.as_str());
+                                let is_declared = declared.as_deref() == Some(name.as_str());
+                                let roles = config.roles().count();
+                                let marks = row_marks(
+                                    is_declared,
+                                    pinned,
+                                    in_session,
+                                    active,
+                                    self.claude_accounts.as_ref(),
+                                    name,
+                                );
+                                let target = name.clone();
+                                let row = if compact {
+                                    h_flex()
+                                        .id(("profile", ix))
+                                        .role(Role::Tab)
+                                        .aria_label(SharedString::from(name.clone()))
+                                        .aria_selected(selected)
+                                        .px_2()
+                                        .py_1()
+                                        .gap_1p5()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .when(selected, |d| d.bg(ui::raised()))
+                                        .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if this.selected.as_deref() != Some(target.as_str()) {
+                                                this.leave(
+                                                    Leave::Switch(target.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .text_color(if selected {
+                                                    ui::fg()
+                                                } else {
+                                                    ui::muted()
+                                                })
+                                                .child(name.clone()),
+                                        )
+                                        .when(marks.in_session, |d| {
+                                            d.child(
+                                                Icon::new(IconName::CircleCheck)
+                                                    .xsmall()
+                                                    .text_color(ui::success()),
                                             )
                                         })
-                                    });
-                                    let target = name.clone();
-                                    let row = v_flex()
+                                        .when(marks.active, |d| {
+                                            d.child(
+                                                Icon::new(IconName::Star)
+                                                    .xsmall()
+                                                    .text_color(ui::accent()),
+                                            )
+                                        })
+                                        .when(marks.pinned, |d| {
+                                            d.child(
+                                                Icon::new(IconName::GitBranch)
+                                                    .xsmall()
+                                                    .text_color(ui::warning()),
+                                            )
+                                        })
+                                        .when(marks.declared, |d| {
+                                            let label =
+                                                language::text(cx, "profiles.chip.declared");
+                                            let tip = label.clone();
+                                            d.child(
+                                                div()
+                                                    .id(("profile-declared", ix))
+                                                    .flex_none()
+                                                    .aria_label(label)
+                                                    .tooltip(move |window, cx| {
+                                                        ui::tooltip(tip.clone()).build(window, cx)
+                                                    })
+                                                    .child(
+                                                        Icon::new(IconName::Bookmark)
+                                                            .xsmall()
+                                                            .text_color(ui::info()),
+                                                    ),
+                                            )
+                                        })
+                                        .when_some(marks.account, |d, account| {
+                                            let description = account.description(
+                                                &language::text(cx, "profiles.list.claude_account"),
+                                                &language::text(
+                                                    cx,
+                                                    "profiles.chip.account_missing",
+                                                ),
+                                            );
+                                            let color = match account.tone {
+                                                AccountTone::Muted => ui::muted(),
+                                                AccountTone::Warning => ui::warning(),
+                                            };
+                                            let tip = description.clone();
+                                            d.child(
+                                                div()
+                                                    .id(("profile-account", ix))
+                                                    .flex_none()
+                                                    .aria_label(description)
+                                                    .tooltip(move |window, cx| {
+                                                        ui::tooltip(tip.clone()).build(window, cx)
+                                                    })
+                                                    .child(
+                                                        Icon::new(IconName::User)
+                                                            .xsmall()
+                                                            .text_color(color),
+                                                    ),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_xs()
+                                                .text_color(ui::faint())
+                                                .child(format!(
+                                                    "{roles} {}",
+                                                    if roles == 1 {
+                                                        language::text(cx, "profiles.list.role")
+                                                    } else {
+                                                        language::text(cx, "profiles.list.roles")
+                                                    }
+                                                )),
+                                        )
+                                        .test_support()
+                                } else {
+                                    v_flex()
                                         .id(("profile", ix))
                                         .role(Role::Tab)
                                         .aria_label(SharedString::from(name.clone()))
@@ -131,14 +296,14 @@ impl ProfilesView {
                                                         })
                                                         .child(name.clone()),
                                                 )
-                                                .when(active, |d| {
+                                                .when(marks.active, |d| {
                                                     d.child(
                                                         Icon::new(IconName::Star)
                                                             .xsmall()
                                                             .text_color(ui::accent()),
                                                     )
                                                 })
-                                                .when(pinned, |d| {
+                                                .when(marks.pinned, |d| {
                                                     d.child(
                                                         Icon::new(IconName::GitBranch)
                                                             .xsmall()
@@ -168,7 +333,7 @@ impl ProfilesView {
                                                         ),
                                                     ),
                                                 )
-                                                .when(in_session, |d| {
+                                                .when(marks.in_session, |d| {
                                                     d.child(ui::chip(
                                                         language::text(
                                                             cx,
@@ -177,13 +342,13 @@ impl ProfilesView {
                                                         ui::success(),
                                                     ))
                                                 })
-                                                .when(active, |d| {
+                                                .when(marks.active, |d| {
                                                     d.child(ui::chip(
                                                         language::text(cx, "profiles.chip.default"),
                                                         ui::accent(),
                                                     ))
                                                 })
-                                                .when(pinned, |d| {
+                                                .when(marks.pinned, |d| {
                                                     d.child(ui::chip(
                                                         language::text(
                                                             cx,
@@ -192,7 +357,7 @@ impl ProfilesView {
                                                         ui::warning(),
                                                     ))
                                                 })
-                                                .when(is_declared && !pinned, |d| {
+                                                .when(marks.declared, |d| {
                                                     d.child(ui::chip(
                                                         language::text(
                                                             cx,
@@ -202,7 +367,11 @@ impl ProfilesView {
                                                     ))
                                                 }),
                                         )
-                                        .when_some(account, |d, (label, configured)| {
+                                        .when_some(marks.account, |d, account| {
+                                            let label =
+                                                language::text(cx, "profiles.list.claude_account")
+                                                    .replace("{}", &account.name);
+                                            let missing = account.tone == AccountTone::Warning;
                                             d.child(
                                                 h_flex()
                                                     .min_w_0()
@@ -215,7 +384,7 @@ impl ProfilesView {
                                                             .text_color(ui::muted())
                                                             .child(label),
                                                     )
-                                                    .when(!configured, |d| {
+                                                    .when(missing, |d| {
                                                         d.child(
                                                             ui::chip(
                                                                 language::text(
@@ -229,10 +398,20 @@ impl ProfilesView {
                                                     }),
                                             )
                                         })
-                                        .test_support();
-                                    ui::appear(("profile-in", ix), div().child(row))
-                                },
-                            )),
+                                        .test_support()
+                                };
+                                ui::appear(("profile-in", ix), div().child(row))
+                            }))
+                            .when(no_match, |d| {
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .py_3()
+                                        .text_xs()
+                                        .text_color(ui::muted())
+                                        .child(language::text(cx, "profiles.list.no_match")),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -342,5 +521,56 @@ impl ProfilesView {
                             ),
                     ),
             )
+    }
+
+    /// Switches the list density and saves it; when the save fails the list
+    /// stays as it is on disk and the error shows in the status line.
+    fn toggle_compact(&mut self, cx: &mut Context<Self>) {
+        match crate::shared::themes::store_path() {
+            Some(path) => {
+                self.toggle_compact_with(|compact| compact::write_compact(&path, compact), cx)
+            }
+            None => {
+                // No app data dir: nothing to save to, keep the choice for
+                // the rest of the run.
+                let compact = !self.compact;
+                compact::remember(compact);
+                self.compact = compact;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Toggles the density with `save`: on success the new density, on
+    /// failure the previous one and the error in the status line (`say`),
+    /// never the fatal `error` that would replace the list and hide the
+    /// footer with Retry.
+    pub(in crate::features::profiles) fn toggle_compact_with(
+        &mut self,
+        save: impl FnOnce(bool) -> std::io::Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        let failure = language::text(cx, "profiles.error.compact_save");
+        match compact::save_toggle(self.compact, save) {
+            Ok(compact) => {
+                self.compact = compact;
+                // A save that works clears an earlier compact-save failure,
+                // and only that: any other message stays.
+                let stale = self.status.as_ref().is_some_and(|(text, tone)| {
+                    *tone == crate::features::profiles::Tone::Bad
+                        && text.starts_with(&format!("{failure}: "))
+                });
+                if stale {
+                    self.status = None;
+                }
+            }
+            Err((compact, err)) => {
+                self.compact = compact;
+                self.say(
+                    format!("{failure}: {err}"),
+                    crate::features::profiles::Tone::Bad,
+                );
+            }
+        }
     }
 }

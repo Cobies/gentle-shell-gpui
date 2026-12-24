@@ -5,10 +5,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use gentle_core::profiles::{
-    AccountsProblem, AgentSource, OrchestratorMode, PinRead, PinStatus, RouteEntry, Routing,
-    assignment_names, assignment_names_of, bootstrap_profiles, create_profile, delete_profile,
-    evaluate_pin, serialize_profiles, set_controlled_engineering, set_orchestrator_mode,
-    update_frontmatter_routing, update_profile,
+    AccountsProblem, AgentSource, OrchestratorMode, PinRead, PinStatus, ProfilesFile, RouteEntry,
+    Routing, assignment_names, assignment_names_of, bootstrap_profiles, create_profile,
+    delete_profile, evaluate_pin, parse_claude_accounts, serialize_profiles,
+    set_controlled_engineering, set_orchestrator_mode, update_frontmatter_routing, update_profile,
 };
 use pi_rpc::desktop_rpc::{
     AgentDefinitions, ApplyProfileOutcome, ApplyProfileResult, ConfigErrorCode, ConfigLayer,
@@ -24,6 +24,9 @@ use super::apply::{
     MakeDefaultOutcome, SettingsWrite, apply_orchestrator_settings, make_default,
     plan_make_default, restore_active_marker, sha256_hex, update_managed_ownership,
 };
+use super::compact::{
+    initial, read_compact, remember, save_toggle, session_compact, write_compact,
+};
 use super::env::{
     ApplyAnswer, ConfigChange, ConfigFailure, ConfigOutcome, ConfigPort, ConfigTicket, Env, Landed,
     ProfileApply, Remote, SCREEN_STORES, discover_agents, uncovered_agents,
@@ -37,6 +40,12 @@ use super::files::{
 use super::pins::{
     local_pin_write, pin_status_at, renamed_pin_write, repo_pin_write, rpc_pin_status, write_pin,
 };
+use super::row::{AccountMark, AccountTone, row_marks};
+use super::{Backend, ProfilesView};
+use crate::shared::language;
+use gpui_kit::AppContext as _;
+use gpui_kit::component::input::InputState;
+use gpui_kit::{Context, ScrollHandle, Task, TestAppContext, Window};
 
 struct Scratch(PathBuf);
 
@@ -77,6 +86,262 @@ fn entry(model: Option<&str>, thinking: Option<&str>, tier: Option<&str>) -> Rou
         thinking: thinking.map(str::to_string),
         tier: tier.map(str::to_string),
     }
+}
+
+#[test]
+fn declared_but_not_winning_shows_the_declared_mark_in_compact() {
+    let marks = row_marks(true, false, false, false, None, "team");
+    assert!(marks.declared, "the declared marker stays visible");
+    assert!(!marks.pinned, "it is never presented as the winning pin");
+}
+
+#[test]
+fn unconfigured_bound_account_yields_the_warning_state_in_compact() {
+    let accounts = parse_claude_accounts(
+        r#"{"version":1,"accounts":{"work":"t"},"bindings":{"missing-profile":"gone"}}"#,
+    )
+    .unwrap();
+    let marks = row_marks(
+        false,
+        false,
+        false,
+        false,
+        Some(&accounts),
+        "missing-profile",
+    );
+    assert_eq!(
+        marks.account,
+        Some(AccountMark {
+            name: "gone".into(),
+            tone: AccountTone::Warning,
+        })
+    );
+    let mark = marks.account.unwrap();
+    assert_eq!(
+        mark.description("Claude: {}", "not configured"),
+        "Claude: gone (not configured)"
+    );
+}
+
+#[test]
+fn configured_bound_account_yields_the_muted_state_in_compact() {
+    let accounts = parse_claude_accounts(
+        r#"{"version":1,"accounts":{"work":"t"},"bindings":{"work-profile":"work"}}"#,
+    )
+    .unwrap();
+    let marks = row_marks(false, false, false, false, Some(&accounts), "work-profile");
+    assert_eq!(
+        marks.account,
+        Some(AccountMark {
+            name: "work".into(),
+            tone: AccountTone::Muted,
+        })
+    );
+    assert_eq!(
+        marks
+            .account
+            .unwrap()
+            .description("Claude: {}", "not configured"),
+        "Claude: work"
+    );
+}
+
+#[test]
+fn a_winning_pin_does_not_gain_a_declared_mark() {
+    let marks = row_marks(true, true, false, false, None, "team");
+    assert!(marks.pinned);
+    assert!(
+        !marks.declared,
+        "comfortable rows keep marked only the winner"
+    );
+}
+
+/// Toggling the compact list keeps the view in step with what was saved: a
+/// save that fails leaves the previous density (and reports the error), a
+/// save that works switches to the new one.
+#[test]
+fn a_failed_compact_save_keeps_the_previous_view() {
+    let failed = save_toggle(false, |_| Err(std::io::Error::other("disk full")));
+    let (kept, err) = failed.expect_err("a failed save is reported");
+    assert!(!kept, "the view stays as it was on disk");
+    assert_eq!(err.to_string(), "disk full");
+
+    let mut wrote = None;
+    let saved = save_toggle(false, |compact| {
+        wrote = Some(compact);
+        Ok(())
+    });
+    assert_eq!(saved.ok(), Some(true));
+    assert_eq!(wrote, Some(true), "the new density is what gets saved");
+    assert_eq!(save_toggle(true, |_| Ok(())).ok(), Some(false));
+}
+
+/// A Profiles screen with no load started, enough to exercise its own state
+/// transitions without reading this computer's files.
+fn test_view(window: &mut Window, cx: &mut Context<ProfilesView>) -> ProfilesView {
+    ProfilesView {
+        env: None,
+        cwd: std::env::temp_dir(),
+        session: None,
+        machine: None,
+        backend: Backend::Legacy,
+        local_loaded: false,
+        definitions: None,
+        clearing: None,
+        seeding: false,
+        profiles_moved: false,
+        io_jobs: 0,
+        models: std::rc::Rc::new(Vec::new()),
+        loading: false,
+        error: None,
+        file: ProfilesFile::default(),
+        names: Vec::new(),
+        pin: None,
+        notices: Vec::new(),
+        pi_default: None,
+        in_session: None,
+        claude_accounts: None,
+        _accounts_read: Task::ready(()),
+        selected: None,
+        compact: false,
+        stored: Routing::default(),
+        draft: Routing::default(),
+        stored_mode: OrchestratorMode::default(),
+        draft_mode: OrchestratorMode::default(),
+        stored_controlled: false,
+        draft_controlled: false,
+        status: None,
+        sign_in: false,
+        busy: false,
+        name_mode: None,
+        name_input: cx.new(|cx| InputState::new(window, cx)),
+        profile_search: cx.new(|cx| InputState::new(window, cx)),
+        custom_target: None,
+        custom_input: cx.new(|cx| InputState::new(window, cx)),
+        confirm: None,
+        model_menu: None,
+        model_search: cx.new(|cx| InputState::new(window, cx)),
+        model_cursor: 0,
+        model_scroll: ScrollHandle::new(),
+        effort_menu: None,
+        _subscriptions: Vec::new(),
+        _deadline: Task::ready(()),
+    }
+}
+
+/// A save that fails reports the error in the status line and keeps the
+/// previous density and the list on screen, never the fatal `error` that
+/// replaces both with Retry and hides the footer.
+#[gpui::test]
+fn a_failed_compact_save_keeps_the_list_and_reports_it_in_the_status_line(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (view, cx) = cx.add_window_view(test_view);
+    view.update(cx, |view, cx| {
+        view.toggle_compact_with(|_| Err(std::io::Error::other("disk full")), cx);
+    });
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.error(), None, "the list stays, not the Retry screen");
+        assert!(!view.compact, "the previous density stays");
+        let expected = format!(
+            "{}: disk full",
+            language::text(cx, "profiles.error.compact_save")
+        );
+        assert_eq!(view.status(), Some(expected.as_str()));
+        assert_eq!(view.status_tone(), Some("bad"));
+    });
+}
+
+/// A compact save that works after one that failed clears that failure from
+/// the status line, and only that one: an unrelated message stays.
+#[gpui::test]
+fn a_successful_compact_retry_clears_only_its_own_failure(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (view, cx) = cx.add_window_view(test_view);
+    view.update(cx, |view, cx| {
+        view.toggle_compact_with(|_| Err(std::io::Error::other("disk full")), cx);
+        view.toggle_compact_with(|_| Ok(()), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(view.compact, "the retry switched the density");
+        assert_eq!(view.status(), None, "the stale save failure is gone");
+    });
+    view.update(cx, |view, cx| {
+        view.say("Saved.", super::Tone::Good);
+        view.toggle_compact_with(|_| Ok(()), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(!view.compact);
+        assert_eq!(view.status(), Some("Saved."), "another message stays");
+    });
+}
+
+/// A save that works switches to the new density.
+#[gpui::test]
+fn a_saved_compact_toggle_switches_the_density(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (view, cx) = cx.add_window_view(test_view);
+    view.update(cx, |view, cx| view.toggle_compact_with(|_| Ok(()), cx));
+    view.read_with(cx, |view, _| {
+        assert!(view.compact, "the saved density is shown");
+        assert_eq!(view.error(), None);
+    });
+}
+
+/// With no app data directory nothing is saved: the initial density comes
+/// from the choice kept for the run. With a store path the saved value is
+/// the only source, so the run's holder is not even read.
+#[test]
+fn the_initial_density_uses_the_saved_value_or_the_run_holder() {
+    let mut read_holder = false;
+    assert!(initial(Some(true), || {
+        read_holder = true;
+        false
+    }));
+    assert!(
+        !read_holder,
+        "a store path uses the saved value alone, never the holder"
+    );
+    assert!(!initial(Some(false), || true));
+
+    let previous = session_compact();
+    remember(true);
+    assert!(initial(None, session_compact));
+    remember(false);
+    assert!(!initial(None, session_compact));
+    remember(previous);
+}
+
+#[test]
+fn compact_profile_list_choice_is_saved_and_defaults_off() {
+    let scratch = Scratch::new("compact");
+    let path = scratch.0.join("settings.json");
+    assert!(
+        !read_compact(&path),
+        "missing settings default to two-line rows"
+    );
+    std::fs::write(&path, r#"{"theme":"Studio","profilesCompact":"no"}"#).unwrap();
+    assert!(
+        !read_compact(&path),
+        "an invalid value stays on the default"
+    );
+    write_compact(&path, true).unwrap();
+    assert!(read_compact(&path));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["theme"], "Studio");
+    write_compact(&path, false).unwrap();
+    assert!(!read_compact(&path));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["profilesCompact"], false);
+    assert_eq!(saved["theme"], "Studio");
 }
 
 #[test]
