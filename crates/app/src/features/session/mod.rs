@@ -167,7 +167,7 @@ struct Chrome {
     todo: Option<TodoBrief>,
     /// A run that starts and ends in one batch changes nothing else here,
     /// yet the window must hear of it (issue #586).
-    runs_finished: u64,
+    last_finished: (u64, u64),
 }
 
 pub struct SessionView {
@@ -182,10 +182,11 @@ pub struct SessionView {
     /// failure falls back to restarting the tab.
     credentials_reload: Option<ReadTicket>,
     transcript: Transcript,
-    /// How many runs finished: settled, neither stopped by the person nor
-    /// cut by the backend going away. What marks a tab as finished unseen
+    /// The last run that finished (settled, neither stopped by the person nor
+    /// cut by the backend going away): its number, counting from 1, and the
+    /// `conversation` it finished in. What marks a tab as finished unseen
     /// (issue #586), also when the run began and ended between two reads.
-    runs_finished: u64,
+    last_finished: (u64, u64),
     history: history::History,
     /// Rendered Markdown per (item, block): the state, the byte length of
     /// the shown text already pushed and how many Mermaid diagrams it showed
@@ -259,9 +260,11 @@ pub struct SessionView {
     end_remote: bool,
     /// The last snapshot of that session: how many of its messages were
     /// settled (all but the last, which may have been mid-turn), and a hash
-    /// of its session id and them (`rpc::conversation_key`), and one of its
-    /// session id alone.
-    remote_shown: Option<(usize, u64, u64)>,
+    /// of its session id and them (`rpc::conversation_key`).
+    remote_shown: Option<(usize, u64)>,
+    /// The backend's id of the conversation shown, as a state or a snapshot
+    /// last named it; `None` until one does, also after a switch asked here.
+    session_id: Option<String>,
     composer: Entity<TextareaState>,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,
@@ -582,7 +585,8 @@ impl SessionView {
             desktop: state::desktop::Desktop::default(),
             permission: state::desktop::permission::Permission::default(),
             transcript: Transcript::default(),
-            runs_finished: 0,
+            last_finished: (0, 0),
+            session_id: None,
             history: Default::default(),
             markdown: HashMap::new(),
             segment_plans: Default::default(),
@@ -945,9 +949,9 @@ impl SessionView {
         self.transcript.running
     }
 
-    /// How many runs finished so far (see the field).
-    pub fn runs_finished(&self) -> u64 {
-        self.runs_finished
+    /// The last run that finished and its conversation (see the field).
+    pub fn last_finished(&self) -> (u64, u64) {
+        self.last_finished
     }
 
     /// The backend answered (its model list came back), or it isn't coming
@@ -1245,7 +1249,7 @@ impl SessionView {
             models: self.models.rev,
             skills: self.skill_dirs.len(),
             todo: self.todo_brief(cx),
-            runs_finished: self.runs_finished,
+            last_finished: self.last_finished,
         };
         if self.chrome.as_ref() != Some(&chrome) {
             self.chrome = Some(chrome);

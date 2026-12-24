@@ -624,7 +624,7 @@ mod tests {
             running: false,
             needs_you: false,
             done_unseen: false,
-            runs_finished: None,
+            seen_run: None,
             todo: None,
             _subscriptions: Vec::new(),
         }

@@ -1580,40 +1580,293 @@ pub(super) mod tests {
         assert!(marked(&mut cx), "a run that settled finished");
     }
 
-    /// Issue #586 (review): the mark is the finished conversation's. Resuming
-    /// or renaming it keeps the mark; another conversation in its pane takes
-    /// it away, and brings its own when it finishes.
+    /// Issue #586 (review): the mark is the last finished run's, while its
+    /// conversation is the one shown and until the pane is seen. Each row
+    /// drives a covered agent (a real backend, answering from files) and says
+    /// whether it is marked and which conversation it shows.
+    #[cfg(unix)]
     #[gpui::test]
-    fn another_conversation_drops_the_finished_mark(cx: &mut TestAppContext) {
-        if isolated(
-            "features::workspace::view::tests::another_conversation_drops_the_finished_mark",
-        ) {
+    fn the_mark_follows_the_finished_conversation(cx: &mut TestAppContext) {
+        use crate::features::workspace::{ForkEvent, ForkView, Overlay};
+        use gpui_kit::{Entity, VisualTestContext};
+        use serde_json::json;
+        if isolated("features::workspace::view::tests::the_mark_follows_the_finished_conversation")
+        {
             return;
         }
-        let (workspace, mut cx, agent, session) = covered_agent(cx);
-        let marked = |cx: &mut gpui_kit::VisualTestContext| {
-            workspace.update(cx, |ws, cx| {
-                ws.refresh_titles(cx);
-                ws.panes[&agent].done_unseen
-            })
-        };
-        let shown = std::path::PathBuf::from("a.jsonl");
-        session.update(&mut cx, |view, cx| {
-            view.resume_when_ready(shown.clone(), cx)
-        });
-        feed(&session, [started(), settled(false)], &mut cx);
-        assert!(marked(&mut cx));
 
-        session.update(&mut cx, |view, cx| {
-            view.open_session(shown, cx);
-            view.rename("renamed".into(), cx);
-        });
-        assert!(marked(&mut cx), "the same conversation");
+        /// It answers `get_state` with `state` and a switch with `switch`
+        /// (refused without that file), once `go` is there.
+        const BACKEND: &str = r#"PATH=/usr/bin:/bin
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  ok=true; data='{}'
+  case "$line" in
+    *'"get_state"'*) data=$(cat "$1/state") ;;
+    *'"get_fork_messages"'*) data='{"messages":[{"entryId":"e","text":"hello"}]}' ;;
+    *'"new_session"'*|*'"switch_session"'*|*'"fork"'*)
+      while [ ! -e "$1/go" ]; do sleep 0.01; done
+      data=$(cat "$1/switch" 2>/dev/null) || { ok=false; data='{}'; } ;;
+  esac
+  printf '{"type":"response","id":"%s","success":%s,"error":"refused","data":%s}\n' "$id" "$ok" "$data"
+done"#;
 
-        session.update(&mut cx, |view, cx| view.open_session("b.jsonl".into(), cx));
-        assert!(!marked(&mut cx), "another conversation");
-        feed(&session, [started(), settled(false)], &mut cx);
-        assert!(marked(&mut cx), "that one finished too");
+        struct Agent {
+            dir: crate::TestDir,
+            workspace: Entity<Workspace>,
+            cx: VisualTestContext,
+            pane: PaneId,
+            session: Entity<SessionView>,
+            barriers: usize,
+        }
+        impl Agent {
+            fn new(cx: &mut TestAppContext) -> Self {
+                cx.executor().allow_parking();
+                let dir = crate::TestDir::new();
+                let (workspace, mut cx, pane, session) = covered_agent(cx);
+                let spec = pi_rpc::LaunchSpec {
+                    program: "/bin/sh".into(),
+                    args: ["-c", BACKEND, "sh", &dir.0.to_string_lossy()]
+                        .map(String::from)
+                        .into(),
+                    cwd: dir.0.clone(),
+                    env: Vec::new(),
+                    launcher: "/bin/sh".into(),
+                    bundled: None,
+                };
+                session.update_in(&mut cx, |view, window, cx| {
+                    view.start_stand_in(&spec, window, cx)
+                });
+                Self {
+                    dir,
+                    workspace,
+                    cx,
+                    pane,
+                    session,
+                    barriers: 0,
+                }
+            }
+            fn write(&self, file: &str, text: &str) {
+                std::fs::write(self.dir.0.join(file), text).unwrap();
+            }
+            fn finish(&mut self) {
+                feed(&self.session, [started(), settled(false)], &mut self.cx);
+            }
+            fn snapshot(id: &str, text: &str) -> pi_rpc::Incoming {
+                pi_rpc::Incoming::Event(json!({"type": pi_rpc::remote::SNAPSHOT,
+                    "messages": [{"role": "user", "content": text}, {"role": "user", "content": text}],
+                    "state": {"sessionId": id}}))
+            }
+            fn feed(&mut self, batch: impl IntoIterator<Item = pi_rpc::Incoming>) {
+                feed(&self.session, batch, &mut self.cx);
+            }
+            /// Everything asked so far is answered, and what those answers ask.
+            fn settle(&mut self) {
+                for _ in 0..2 {
+                    self.barriers += 1;
+                    let name = format!("barrier {}", self.barriers);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while self.session.read_with(&self.cx, |view, _| view.title()) != name {
+                        assert!(std::time::Instant::now() < deadline, "no answer");
+                        // Again each time: a `get_state` answer takes the name away.
+                        self.session
+                            .update(&mut self.cx, |view, cx| view.rename(name.clone(), cx));
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        self.cx.run_until_parked();
+                    }
+                }
+            }
+            /// A `/new` that lands on session `id`.
+            fn new_session(&mut self, id: &str) {
+                self.write(
+                    "state",
+                    &json!({"sessionId": id, "sessionFile": id}).to_string(),
+                );
+                self.write("switch", r#"{"cancelled":false}"#);
+                self.write("go", "");
+                self.session.update_in(&mut self.cx, |view, window, cx| {
+                    view.new_session(window, cx)
+                });
+                self.settle();
+                std::fs::rename(self.dir.0.join("go"), self.dir.0.join("gone")).unwrap();
+            }
+            fn draw(&mut self) {
+                self.cx.run_until_parked();
+                self.cx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+            }
+            /// Show tab `index` (0: the agent's), as a person sees it.
+            fn show(&mut self, index: usize) {
+                let workspace = self.workspace.clone();
+                self.cx.update(|window, cx| {
+                    window.activate_window();
+                    workspace.update(cx, |ws, cx| ws.activate(index, window, cx));
+                });
+                self.draw();
+            }
+            /// The mark and the conversation, after a refresh of the window.
+            fn shown(&mut self) -> (bool, u64) {
+                self.workspace.update(&mut self.cx, |ws, cx| {
+                    ws.refresh_titles(cx);
+                    let pane = &ws.panes[&self.pane];
+                    (pane.done_unseen, pane.conversation)
+                })
+            }
+        }
+
+        let mut rows = Vec::new();
+
+        let mut agent = Agent::new(cx);
+        agent.feed([Agent::snapshot("a", "hello")]);
+        agent.feed([Agent::snapshot("b", "hello"), started(), settled(false)]);
+        rows.push((
+            "1. B arrives and finishes in one batch",
+            agent.shown(),
+            (true, 1),
+        ));
+
+        let mut agent = Agent::new(cx);
+        agent.feed([Agent::snapshot("a", "hello")]);
+        agent.feed([started(), settled(false), Agent::snapshot("b", "hello")]);
+        rows.push((
+            "2. A finishes and B arrives in one batch",
+            agent.shown(),
+            (false, 1),
+        ));
+
+        for (what, answer, ask) in [
+            ("3. /new cancelled", Some(r#"{"cancelled":true}"#), "new"),
+            ("3. /new refused", None, "new"),
+            (
+                "3. /resume cancelled",
+                Some(r#"{"cancelled":true}"#),
+                "resume",
+            ),
+            ("3. fork cancelled", Some(r#"{"cancelled":true}"#), "fork"),
+        ] {
+            let mut agent = Agent::new(cx);
+            agent.new_session("a");
+            agent.finish();
+            assert_eq!(agent.shown(), (true, 1), "{what}: marked");
+            std::fs::remove_file(agent.dir.0.join("switch")).unwrap();
+            if let Some(answer) = answer {
+                agent.write("switch", answer);
+            }
+            let session = agent.session.clone();
+            match ask {
+                "new" => session.update_in(&mut agent.cx, |view, window, cx| {
+                    view.new_session(window, cx)
+                }),
+                "resume" => session.update(&mut agent.cx, |view, cx| {
+                    view.open_session("other".into(), cx)
+                }),
+                _ => {
+                    let workspace = agent.workspace.clone();
+                    agent.cx.update(|window, cx| {
+                        let view = cx.new(|cx| ForkView::new(session, window, cx));
+                        view.update(cx, |view, cx| view.load(cx));
+                        let quiet = cx.subscribe(&view, |_, _: &ForkEvent, _| {});
+                        workspace
+                            .update(cx, |ws, _| ws.overlay = Some((Overlay::Fork(view), quiet)));
+                    });
+                    agent.settle();
+                    for button in ["fork-message-0", "fork-create"] {
+                        agent.draw();
+                        let at = agent.cx.debug_bounds(button).expect(button).center();
+                        agent.cx.simulate_click(at, gpui_kit::Modifiers::none());
+                    }
+                }
+            }
+            assert_eq!(agent.shown(), (false, 2), "{what}: asked");
+            agent.write("go", "");
+            agent.settle();
+            rows.push((what, agent.shown(), (true, 1)));
+        }
+
+        let mut agent = Agent::new(cx);
+        agent.write("switch", r#"{"cancelled":true}"#);
+        let session = agent.session.clone();
+        session.update_in(&mut agent.cx, |view, window, cx| {
+            view.new_session(window, cx)
+        });
+        agent.finish();
+        agent.write("go", "");
+        agent.settle();
+        rows.push((
+            "3. A finishes before its /new is cancelled",
+            agent.shown(),
+            (true, 0),
+        ));
+
+        let mut agent = Agent::new(cx);
+        agent.feed([Agent::snapshot("a", "hello")]);
+        agent.new_session("b");
+        agent.finish();
+        agent.feed([Agent::snapshot("b", "hello")]);
+        rows.push(("4. reconnected to B after /new", agent.shown(), (true, 1)));
+
+        let mut agent = Agent::new(cx);
+        agent.new_session("a");
+        agent.finish();
+        agent.feed([Agent::snapshot("b", "hello")]);
+        rows.push((
+            "5. another client switched A to B",
+            agent.shown(),
+            (false, 2),
+        ));
+
+        let mut agent = Agent::new(cx);
+        agent.feed([Agent::snapshot("a", "hello")]);
+        agent.finish();
+        let session = agent.session.clone();
+        session.update_in(&mut agent.cx, |view, window, cx| {
+            view.new_session(window, cx)
+        });
+        agent.feed([Agent::snapshot("b", "hello")]);
+        agent.write("go", "");
+        agent.settle();
+        rows.push((
+            "5. B's snapshot, then the lost /new fails",
+            agent.shown(),
+            (false, 2),
+        ));
+
+        let mut agent = Agent::new(cx);
+        agent.finish();
+        assert_eq!(agent.shown(), (true, 0), "6: marked");
+        agent.show(0);
+        rows.push(("6. seen", agent.shown(), (false, 0)));
+        agent.show(1);
+        agent.settle();
+        agent.shown();
+        agent.show(0);
+        agent.show(1);
+        rows.push((
+            "6. seen, then polls and tab switches",
+            agent.shown(),
+            (false, 0),
+        ));
+        agent.finish();
+        rows.push(("6. it finishes again", agent.shown(), (true, 0)));
+
+        let mut agent = Agent::new(cx);
+        agent.feed([Agent::snapshot("a", "hello")]);
+        agent.finish();
+        agent.feed(
+            ["compaction_start", "compaction_end"]
+                .map(|kind| pi_rpc::Incoming::Event(json!({"type": kind}))),
+        );
+        agent.feed([Agent::snapshot("a", "summary")]);
+        rows.push(("7. compacted", agent.shown(), (true, 0)));
+        agent.settle();
+        rows.push(("7. renamed", agent.shown(), (true, 0)));
+
+        let wrong: Vec<_> = rows
+            .into_iter()
+            .filter(|(_, is, want)| is != want)
+            .collect();
+        assert_eq!(wrong, [], "(what, is, should be) marked, conversation");
     }
 
     /// Issue #586: a run that ends in a background tab leaves the "done,
@@ -1902,7 +2155,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         // The pane has not read the ended run yet when the window draws it.
         workspace.update(&mut cx, |ws, _| {
-            ws.panes.get_mut(&agent).unwrap().runs_finished = Some(0)
+            ws.panes.get_mut(&agent).unwrap().seen_run = Some(0)
         });
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -2015,7 +2268,7 @@ pub(super) mod tests {
                         running,
                         needs_you,
                         done_unseen,
-                        runs_finished: None,
+                        seen_run: None,
                         todo: None,
                         _subscriptions: Vec::new(),
                     },
@@ -3245,7 +3498,7 @@ exec /bin/cat >/dev/null
                             running: false,
                             needs_you: false,
                             done_unseen: false,
-                            runs_finished: None,
+                            seen_run: None,
                             todo: None,
                             _subscriptions: Vec::new(),
                         },

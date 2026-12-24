@@ -8959,8 +8959,8 @@ fn a_snapshot_of_the_conversation_shown_keeps_the_view(cx: &mut TestAppContext) 
     assert_eq!(composer_text(&view, cx), "draft");
 }
 
-/// A snapshot naming another session replaces the conversation, as a switch
-/// asked here does; one of the same session (compacted) doesn't.
+/// A snapshot or a state naming another session replaces the conversation, as
+/// a switch asked here does; one of the same session (compacted) doesn't.
 #[gpui::test]
 fn a_snapshot_of_another_session_replaces_the_conversation(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
@@ -8976,6 +8976,15 @@ fn a_snapshot_of_another_session_replaces_the_conversation(cx: &mut TestAppConte
     assert_eq!(after("a", "hello"), 0, "attached");
     assert_eq!(after("a", "summary"), 0, "compacted");
     assert_eq!(after("b", "hello"), 1, "another session");
+    let mut read = |state: Value| {
+        view.update(cx, |view, _| {
+            view.apply_state(&state);
+            view.conversation()
+        })
+    };
+    let saved = json!({"sessionId": "b", "sessionFile": "b.jsonl"});
+    assert_eq!(read(saved), 1, "its first message created its file");
+    assert_eq!(read(json!({"sessionId": "c"})), 2, "read on waking");
 }
 
 /// A snapshot that doesn't continue the conversation shown (the host

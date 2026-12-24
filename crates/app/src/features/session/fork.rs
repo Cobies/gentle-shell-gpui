@@ -241,7 +241,7 @@ impl ForkView {
                             cx.emit(SessionEvent::ForkCreated { original });
                         }
                         Err(error) => {
-                            agent.conversation = conversation;
+                            agent.restore_conversation(conversation + 1, conversation);
                             agent.note(error.clone(), cx);
                             let _ = target.update(cx, |view, cx| {
                                 view.creating = false;
@@ -480,6 +480,7 @@ impl Render for ForkView {
                         )
                         .child(
                             ActionButton::new("fork-create")
+                                .debug_selector(|| "fork-create".into())
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::GitBranch))

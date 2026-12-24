@@ -224,14 +224,13 @@ struct Pane {
     running: bool,
     /// An agent waits on a dialog only you can answer.
     needs_you: bool,
-    /// A run finished while this pane was not on screen; seeing it clears the
-    /// mark (issue #586), and so does another conversation in the pane. The
-    /// window clears it while drawing the pane.
+    /// The agent's last finished run is of the conversation shown and isn't
+    /// `seen_run` (issue #586): worked out on each read, never kept.
     done_unseen: bool,
-    /// The agent's count of finished runs when this pane last read it; `None`
-    /// until the first read, so a pane opened on an older agent adopts its
-    /// count instead of marking runs it never had.
-    runs_finished: Option<u64>,
+    /// The last finished run (`SessionView::last_finished`) seen here: the
+    /// window stores it while drawing the pane. `None` until the first read,
+    /// so a pane opened on an older agent doesn't mark runs it never had.
+    seen_run: Option<u64>,
     /// Its agent's task list, for the ring on its tab.
     todo: Option<crate::features::session::TodoBrief>,
     _subscriptions: Vec<Subscription>,
@@ -270,30 +269,26 @@ impl Pane {
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
         let (mut running, mut needs_you, mut todo) = (false, false, None);
-        let (mut conversation, mut runs_finished) = (self.conversation, None);
+        let (mut conversation, mut done_unseen) = (self.conversation, false);
         if let Some(session) = &self.session {
             let session = session.read(cx);
             running = session.is_running();
             needs_you = session.needs_you();
             todo = session.todo_brief(cx);
             conversation = session.conversation();
-            runs_finished = Some(session.runs_finished());
+            let (run, finished_in) = session.last_finished();
+            done_unseen = *self.seen_run.get_or_insert(run) != run && finished_in == conversation;
         }
-        // The mark is its conversation's: another one starts without it.
-        let same = conversation == self.conversation;
-        let finished_since = self.runs_finished.is_some() && runs_finished != self.runs_finished;
-        let done_unseen = same && (self.done_unseen || finished_since);
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you
             || done_unseen != self.done_unseen
-            || !same
+            || conversation != self.conversation
             || todo != self.todo;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
         self.conversation = conversation;
-        self.runs_finished = runs_finished;
         self.done_unseen = done_unseen;
         self.todo = todo;
         changed

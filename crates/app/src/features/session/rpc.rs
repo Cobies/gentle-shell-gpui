@@ -1114,10 +1114,36 @@ impl SessionView {
 
     /// What `get_state` says of the model, thinking, name and compaction.
     pub(super) fn apply_state(&mut self, state: &Value) {
+        self.identify(state);
         self.models.current = ModelInfo::parse(&state["model"]);
         self.models.thinking = state["thinkingLevel"].as_str().unwrap_or("off").to_string();
         self.session_name = state["sessionName"].as_str().map(str::to_string);
         self.usage.auto_compaction = state["autoCompactionEnabled"].as_bool();
+    }
+
+    /// Which session the backend says it shows. Another one than it last said
+    /// is another conversation (another client switched it); the first one
+    /// it says, also after a switch asked here (already counted), is not.
+    fn identify(&mut self, state: &Value) {
+        let Some(id) = state["sessionId"].as_str() else {
+            return;
+        };
+        if self.session_id.as_deref().is_some_and(|shown| shown != id) {
+            self.conversation += 1;
+        }
+        self.session_id = Some(id.to_string());
+    }
+
+    /// The switch counted as conversation `asked` didn't happen: back to the
+    /// one `before` it, with the run that finished meanwhile, unless the
+    /// backend has named another since.
+    pub(super) fn restore_conversation(&mut self, asked: u64, before: u64) {
+        if self.conversation == asked {
+            self.conversation = before;
+            if self.last_finished.1 == asked {
+                self.last_finished.1 = before;
+            }
+        }
     }
 
     /// A remote session's snapshot, on attaching or attaching again: its
@@ -1163,24 +1189,17 @@ impl SessionView {
             || !self.transcript.items.is_empty()
                 && all
                     .zip(self.remote_shown)
-                    .is_some_and(|(messages, (count, key, _))| {
+                    .is_some_and(|(messages, (count, key))| {
                         messages.len() >= count
                             && conversation_key(session, omitted, &messages[..count]) == key
                     });
-        // Another session in this tab's place, not this one compacted.
-        let session_key = conversation_key(session, 0, &[]);
-        if self
-            .remote_shown
-            .is_some_and(|(_, _, shown)| shown != session_key)
-        {
-            self.conversation += 1;
-        }
+        // Before the reset below, which forgets the session shown.
+        self.identify(&snapshot["state"]);
         self.remote_shown = all.map(|messages| {
             let count = settled(messages);
             (
                 count,
                 conversation_key(session, omitted, &messages[..count]),
-                session_key,
             )
         });
         if !starting && !continues {
@@ -1658,6 +1677,7 @@ impl SessionView {
         // it switches (the new session's startup notices) is the new one's.
         let before = self.conversation;
         self.conversation += 1;
+        let asked = self.conversation;
         self.request(command, cx, move |this, result, cx| {
             if let Some(data) = this.report(result)
                 && data["cancelled"] != true
@@ -1667,7 +1687,7 @@ impl SessionView {
                 this.refresh_state(cx);
                 this.refresh_git(cx);
             } else {
-                this.conversation = before;
+                this.restore_conversation(asked, before);
             }
         });
     }
@@ -1684,6 +1704,7 @@ impl SessionView {
         if self.session_file().as_ref() != Some(&path) {
             self.conversation += 1;
         }
+        let asked = self.conversation;
         let command = json!({"type": "switch_session", "sessionPath": path});
         self.request(command, cx, move |this, result, cx| {
             let switched = this
@@ -1698,7 +1719,7 @@ impl SessionView {
                 this.reset_desktop_channel();
                 this.refresh_state(cx);
             } else {
-                this.conversation = before;
+                this.restore_conversation(asked, before);
             }
         });
     }
