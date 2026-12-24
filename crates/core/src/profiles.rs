@@ -10,6 +10,8 @@ use serde_json::{Map, Value};
 
 mod accounts;
 mod agents;
+mod jobs;
+mod library;
 mod pins;
 mod routing;
 mod store;
@@ -22,6 +24,14 @@ pub use agents::{
     entry_from_model_profile, model_profile_for, order_agent_names, parse_agent_name,
     read_frontmatter_routing, reported_assignment_names, unmatched_notes,
     update_frontmatter_routing, with_omitted_cleared,
+};
+pub use jobs::{
+    Job, JobRoute, Shared, agent_jobs, changed_jobs, fast_state, job_route, set_fast, set_model,
+    set_thinking, shared_model, shared_thinking,
+};
+pub use library::{
+    GroupRow, LIBRARY_TWO_PANES, LibraryRow, ProfileGroup, group_profiles, in_use,
+    library_list_width, library_rows, makers,
 };
 pub use pins::{PinEval, PinRead, PinStatus, evaluate_pin, parse_pin, pin_notes, serialize_pin};
 pub use routing::{
@@ -48,17 +58,25 @@ pub fn without_key(map: Map<String, Value>, key: &str) -> Map<String, Value> {
     map.into_iter().filter(|(k, _)| k != key).collect()
 }
 
-/// The indexes of the profiles whose name contains `query` (case-insensitive),
-/// in their current order. An empty or blank query keeps every profile.
+/// The indexes of the profiles where every word of `query` appears, ignoring
+/// case, in the name or in one of the profile's models or efforts, in their
+/// current order. An empty or blank query keeps every profile.
 pub fn matching_profiles(profiles: &[(String, Routing)], query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return (0..profiles.len()).collect();
-    }
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
     profiles
         .iter()
         .enumerate()
-        .filter(|(_, (name, _))| name.to_lowercase().contains(&query))
+        .filter(|(_, (name, config))| {
+            let mut fields = vec![name.to_lowercase()];
+            for (_, entry) in config.iter() {
+                fields.extend(entry.model.as_deref().map(str::to_lowercase));
+                fields.extend(entry.thinking.clone());
+            }
+            words
+                .iter()
+                .all(|word| fields.iter().any(|field| field.contains(word)))
+        })
         .map(|(index, _)| index)
         .collect()
 }
@@ -72,6 +90,33 @@ mod tests {
             .iter()
             .map(|name| ((*name).to_string(), Routing::default()))
             .collect()
+    }
+
+    #[test]
+    fn matching_profiles_needs_every_word_in_the_name_a_model_or_an_effort() {
+        let route = |model: &str, thinking: &str| RouteEntry {
+            model: Some(model.into()),
+            thinking: Some(thinking.into()),
+            tier: Some("fast".into()),
+        };
+        let mut profiles = profile_names(&["claude-work", "astra", "empty"]);
+        profiles[0].1 = Routing(vec![
+            (ORCHESTRATOR.into(), route("bridge/claude-opus-5-6", "high")),
+            ("explore".into(), route("zai/glm-5.3", "low")),
+        ]);
+        profiles[1].1 = Routing(vec![(
+            ORCHESTRATOR.into(),
+            route("openai/gpt-6.3-astra", "xhigh"),
+        )]);
+        assert_eq!(matching_profiles(&profiles, "glm"), vec![0]);
+        assert_eq!(matching_profiles(&profiles, "GPT-6.3"), vec![1]);
+        assert_eq!(matching_profiles(&profiles, "high"), vec![0, 1]);
+        // Words match across fields and in any order; every one must.
+        assert_eq!(matching_profiles(&profiles, "low  work OPUS"), vec![0]);
+        assert!(matching_profiles(&profiles, "opus astra").is_empty());
+        // Neither the tier nor an agent's name is searched.
+        assert!(matching_profiles(&profiles, "fast").is_empty());
+        assert!(matching_profiles(&profiles, "explore").is_empty());
     }
 
     #[test]
