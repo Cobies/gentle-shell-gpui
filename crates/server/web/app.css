@@ -459,7 +459,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .daily .ca:empty { display: none }
 .daily .tw { flex: none; color: var(--muted) }
 .composer.bot .box { flex-direction: row; align-items: flex-end; padding: 4px 4px 4px var(--inset) }
-.composer.bot textarea { padding-top: 10px; padding-bottom: 10px }
+.composer.bot textarea { flex: 1; padding-top: 10px; padding-bottom: 10px }
 .bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section); padding: 0 var(--inset) var(--section) }
 .bot-scroll .gform, .bot-scroll select, .bot-scroll textarea { min-width: 0 }
 .bot-scroll .hint { margin: 0 }
