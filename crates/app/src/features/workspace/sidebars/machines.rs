@@ -2912,7 +2912,8 @@ pub(super) mod launcher_tests {
 
     /// Issue #586 (review): a run of another machine's session finishes in
     /// its tab here, unseen (the window isn't active). Its row under
-    /// Machines shows it over the session being asleep, not over a failure.
+    /// Machines shows it over the session being asleep, not over a failure;
+    /// the horizontal strip draws no sleep mark next to it.
     #[gpui_kit::test]
     fn an_open_remote_sessions_unseen_run_shows_on_its_row(cx: &mut TestAppContext) {
         use super::super::super::isolate_test_homes;
@@ -2985,6 +2986,15 @@ pub(super) mod launcher_tests {
         finish("asleep", &mut cx);
         layout(TabLayout::Vertical, &mut cx);
         assert!(cx.debug_bounds("agent-status-done").is_some(), "its row");
+
+        // One mark at a time in the strip too: the sleep one comes back
+        // once the run is seen.
+        layout(TabLayout::Horizontal, &mut cx);
+        assert!(cx.debug_bounds("tab-asleep").is_none(), "finished first");
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        layout(TabLayout::Horizontal, &mut cx);
+        assert!(cx.debug_bounds("tab-asleep").is_some(), "then asleep");
     }
 
     pub(in crate::features::workspace::sidebars) fn relay_pair() -> (Connection, Connection) {

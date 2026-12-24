@@ -276,8 +276,6 @@ impl Workspace {
                     .map(|(i, tab)| {
                         let active = i == shown;
                         let status = self.strip_status(tab, &failed, cx);
-                        let running = status == Some(TabStatus::Running);
-                        let needs_you = status == Some(TabStatus::NeedsYou);
                         let asleep = self.tab_asleep(tab, cx);
                         let focused = tab.focused();
                         let saved = tab.state.saved_focused();
@@ -509,11 +507,20 @@ impl Workspace {
                                     .child(Icon::new(IconName::X).xsmall())
                                     .test_support(),
                             )
-                            .when(running, |d| {
+                            .when(status == Some(TabStatus::Running), |d| {
                                 d.child(ui::tab_work_orbit(rems(8. / 16.), cx.reduce_motion()))
                             })
-                            .when(asleep && !running && !needs_you, |d| {
-                                d.child(Icon::new(IconName::Moon).xsmall().text_color(ui::faint()))
+                            .when(asleep && status.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .debug_selector(|| "tab-asleep".into())
+                                        .child(
+                                            Icon::new(IconName::Moon)
+                                                .xsmall()
+                                                .text_color(ui::faint()),
+                                        ),
+                                )
                             });
                         // Tabs keep a readable width (long titles end in …) and the
                         // strip scrolls sideways when they don't all fit, so every tab
