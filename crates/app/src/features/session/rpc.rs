@@ -1641,23 +1641,10 @@ impl SessionView {
     }
 
     /// `new_session` or `clone` (`/new`, `/clone` from the session feed's
-    /// command list): Pi replaces the session on the same backend, so the
-    /// conversation and the channel start over on the one it reports.
+    /// command list): Pi replaces the session on the same backend.
     pub(super) fn replace_session(&mut self, command: Value, cx: &mut Context<Self>) {
-        if self.fork_pending {
-            self.note("Wait for the conversation fork to finish.".into(), cx);
-            return;
-        }
-        let asked = self.identity.ask(false);
-        self.request(command, cx, move |this, result, cx| {
-            let replaced = this
-                .report(result)
-                .is_some_and(|data| data["cancelled"] != true);
-            this.identity.answered(asked, replaced);
+        self.switch(command, false, cx, |this, replaced, cx| {
             if replaced {
-                this.reset_conversation();
-                this.reset_desktop_channel();
-                this.refresh_state(cx);
                 this.refresh_git(cx);
             }
         });
@@ -1665,24 +1652,45 @@ impl SessionView {
 
     /// RPC `switch_session` to a saved conversation.
     pub fn open_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let same = self.session_file().as_ref() == Some(&path);
+        let command = json!({"type": "switch_session", "sessionPath": path});
+        self.switch(command, same, cx, move |this, switched, _| {
+            if this.backend.pending_session.as_ref() == Some(&path) {
+                this.backend.pending_session = None;
+            }
+            if switched {
+                this.session_file = Some(path);
+            }
+        });
+    }
+
+    /// Ask the backend for another conversation (`same`: for the one shown)
+    /// with `command`; `then` learns whether it happened. The conversation and
+    /// the channel start over on the one it reports. Without a backend nothing
+    /// is sent, so there is no switch to wait for either.
+    fn switch(
+        &mut self,
+        command: Value,
+        same: bool,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) {
         if self.fork_pending {
             self.note("Wait for the conversation fork to finish.".into(), cx);
             return;
         }
-        let same = self.session_file().as_ref() == Some(&path);
+        if self.link().is_none() {
+            return;
+        }
         let asked = self.identity.ask(same);
-        let command = json!({"type": "switch_session", "sessionPath": path});
         self.request(command, cx, move |this, result, cx| {
             let switched = this
                 .report(result)
                 .is_some_and(|data| data["cancelled"] != true);
             this.identity.answered(asked, switched);
-            if this.backend.pending_session.as_ref() == Some(&path) {
-                this.backend.pending_session = None;
-            }
+            then(this, switched, cx);
             if switched {
                 this.reset_conversation();
-                this.session_file = Some(path);
                 this.reset_desktop_channel();
                 this.refresh_state(cx);
             }

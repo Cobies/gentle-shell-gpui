@@ -85,6 +85,7 @@ impl SessionView {
             }
             Incoming::Exited(code) => {
                 self.backend.status = BackendStatus::Exited(code);
+                self.identity.backend_gone();
                 self.usage.compacting = false;
                 self.transcript.interrupt();
                 self.extension.dialogs.clear();

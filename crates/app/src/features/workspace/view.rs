@@ -1623,30 +1623,53 @@ done"#;
         }
         impl Agent {
             fn new(cx: &mut TestAppContext) -> Self {
+                let mut agent = Self::starting(cx);
+                agent.start();
+                agent
+            }
+            /// Its backend isn't up yet.
+            fn starting(cx: &mut TestAppContext) -> Self {
                 cx.executor().allow_parking();
-                let dir = crate::TestDir::new();
-                let (workspace, mut cx, pane, session) = covered_agent(cx);
-                let spec = pi_rpc::LaunchSpec {
-                    program: "/bin/sh".into(),
-                    args: ["-c", BACKEND, "sh", &dir.0.to_string_lossy()]
-                        .map(String::from)
-                        .into(),
-                    cwd: dir.0.clone(),
-                    env: Vec::new(),
-                    launcher: "/bin/sh".into(),
-                    bundled: None,
-                };
-                session.update_in(&mut cx, |view, window, cx| {
-                    view.start_stand_in(&spec, window, cx)
-                });
+                let (workspace, cx, pane, session) = covered_agent(cx);
                 Self {
-                    dir,
+                    dir: crate::TestDir::new(),
                     workspace,
                     cx,
                     pane,
                     session,
                     barriers: 0,
                 }
+            }
+            fn start(&mut self) {
+                let spec = pi_rpc::LaunchSpec {
+                    program: "/bin/sh".into(),
+                    args: ["-c", BACKEND, "sh", &self.dir.0.to_string_lossy()]
+                        .map(String::from)
+                        .into(),
+                    cwd: self.dir.0.clone(),
+                    env: Vec::new(),
+                    launcher: "/bin/sh".into(),
+                    bundled: None,
+                };
+                self.session.update_in(&mut self.cx, |view, window, cx| {
+                    view.start_stand_in(&spec, window, cx)
+                });
+            }
+            /// An error from the conversation shown, behind the bell.
+            fn notice(&mut self) {
+                self.feed([pi_rpc::Incoming::Ui(
+                    serde_json::from_value(json!({"id": "n", "method": "notify",
+                        "message": "from A", "notifyType": "error"}))
+                    .unwrap(),
+                )]);
+            }
+            /// Whether that notice still opens its conversation.
+            fn reach(&self) -> crate::features::notices::Reach {
+                self.workspace.read_with(&self.cx, |ws, cx| {
+                    let notices = ws.notices.read(cx);
+                    let notice = notices.iter().find(|notice| notice.message == "from A");
+                    ws.notice_reach(&notice.unwrap().origin.unwrap())
+                })
             }
             fn write(&self, file: &str, text: &str) {
                 std::fs::write(self.dir.0.join(file), text).unwrap();
@@ -1855,11 +1878,7 @@ done"#;
         ] {
             let mut agent = Agent::new(cx);
             agent.write("switch", r#"{"cancelled":true}"#);
-            agent.feed([pi_rpc::Incoming::Ui(
-                serde_json::from_value(json!({"id": "n", "method": "notify",
-                    "message": "from A", "notifyType": "error"}))
-                .unwrap(),
-            )]);
+            agent.notice();
             agent.ask("new");
             let session = agent.session.clone();
             session.update(&mut agent.cx, |view, cx| view.rename("first".into(), cx));
@@ -1879,13 +1898,41 @@ done"#;
             agent.write("go", "");
             agent.settle();
             rows.push((what, agent.shown(), (true, 0)));
-            let reach = agent.workspace.read_with(&agent.cx, |ws, cx| {
-                let notices = ws.notices.read(cx);
-                let notice = notices.iter().find(|notice| notice.message == "from A");
-                ws.notice_reach(&notice.unwrap().origin.unwrap())
-            });
-            reached.push((what, reach));
+            reached.push((what, agent.reach()));
         }
+
+        for (what, ask) in [
+            ("8. /new asked before the backend is up", "new"),
+            ("8. /resume asked before the backend is up", "resume"),
+        ] {
+            let mut agent = Agent::starting(cx);
+            agent.notice();
+            agent.ask(ask);
+            agent.start();
+            agent.settle();
+            agent.finish();
+            rows.push((what, agent.shown(), (true, 0)));
+            reached.push((what, agent.reach()));
+        }
+
+        let mut agent = Agent::new(cx);
+        agent.notice();
+        agent.finish();
+        agent.ask("new");
+        // Before the failed answer of the `/new`, which is then dropped.
+        agent.feed([pi_rpc::Incoming::Exited(Some(1))]);
+        let what = "8. the backend exits with a /new pending";
+        rows.push((what, agent.shown(), (true, 0)));
+        reached.push((what, agent.reach()));
+        agent.session.update_in(&mut agent.cx, |view, window, cx| {
+            view.restart_for_update(window, cx)
+        });
+        agent.start();
+        agent.settle();
+        agent.finish();
+        let what = "8. it restarted on the same session";
+        rows.push((what, agent.shown(), (true, 0)));
+        reached.push((what, agent.reach()));
 
         let mut agent = Agent::new(cx);
         agent.new_session("other");

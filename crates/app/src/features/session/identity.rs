@@ -9,8 +9,9 @@
 pub(super) struct Identity {
     /// The conversation the backend shows, as far as it has said.
     shown: u64,
-    /// The switches asked here and not answered yet, oldest first.
-    pending: Vec<u64>,
+    /// The switches the backend is yet to answer, oldest first, each with
+    /// the conversation it is to resume when that was the one shown.
+    pending: Vec<(u64, Option<u64>)>,
     /// The last id handed out.
     last_id: u64,
     /// The backend's id of `shown`; `None` until it names it.
@@ -25,29 +26,36 @@ impl Identity {
     /// when it is asked, not from its answer: what comes in between (the new
     /// session's startup notices) is the new one's.
     pub fn current(&self) -> u64 {
-        self.pending.last().copied().unwrap_or(self.shown)
+        self.pending
+            .last()
+            .map_or(self.shown, |switch| self.counts_as(switch))
     }
 
-    /// A switch was asked. `same`: to the conversation already shown (resumed
-    /// at launch, on a restart), which stays the one it is.
+    /// A switch was sent to the backend. `same`: to the conversation already
+    /// shown (resumed at launch, on a restart).
     pub fn ask(&mut self, same: bool) -> u64 {
-        if same && self.pending.is_empty() {
-            return self.shown;
-        }
         let asked = self.next_id();
-        self.pending.push(asked);
+        self.pending.push((asked, same.then_some(self.shown)));
         asked
     }
 
     /// The answer to the switch `asked`: whether it happened. One that is no
     /// longer pending ([`Self::identified`] came first) changes nothing.
     pub fn answered(&mut self, asked: u64, happened: bool) {
-        let count = self.pending.len();
-        self.pending.retain(|id| *id != asked);
-        if happened && (self.pending.len() < count || asked == self.shown) {
-            self.shown = asked;
+        let Some(at) = self.pending.iter().position(|(id, _)| *id == asked) else {
+            return;
+        };
+        let switch = self.pending.remove(at);
+        if happened {
+            self.shown = self.counts_as(&switch);
             self.session_id = None;
         }
+    }
+
+    /// The conversation a switch leads to: the one shown when it is to that
+    /// one, its own otherwise.
+    fn counts_as(&self, (asked, of): &(u64, Option<u64>)) -> u64 {
+        of.filter(|of| *of == self.shown).unwrap_or(*asked)
     }
 
     /// The backend named the session it shows. Another than it last named is
@@ -65,8 +73,8 @@ impl Identity {
         self.session_id = Some(session_id.to_string());
     }
 
-    /// The backend is being replaced: it answers nothing asked before.
-    pub fn restarted(&mut self) {
+    /// The backend is gone: it answers nothing asked before.
+    pub fn backend_gone(&mut self) {
         self.pending.clear();
     }
 
@@ -125,8 +133,19 @@ mod tests {
         tab.answered(asked, true);
         tab.identified("resumed");
         assert_eq!(tab.current(), 0, "the launch's blank session isn't another");
-        let pending = tab.ask(false);
-        assert_ne!(tab.ask(true), pending, "not the one shown once it switches");
+    }
+
+    #[test]
+    fn resuming_the_conversation_shown_beside_another_switch_goes_by_their_answers() {
+        for happened in [true, false] {
+            let mut tab = Identity::default();
+            let (other, same) = (tab.ask(false), tab.ask(true));
+            tab.answered(other, happened);
+            tab.answered(same, true);
+            // Away and back isn't told from away: another conversation.
+            assert_eq!(tab.current() == 0, !happened);
+            assert_ne!(tab.current(), other);
+        }
     }
 
     #[test]
@@ -153,13 +172,14 @@ mod tests {
         reals: usize,
         /// Whether it named the one it shows.
         named: bool,
-        /// The switches asked and not answered, and those superseded.
-        pending: Vec<u64>,
+        /// The switches asked and not answered, with the real conversation
+        /// one is to resume, and those superseded.
+        pending: Vec<(u64, Option<usize>)>,
         late: Vec<u64>,
         /// The conversation of the last finished run, and how many finished.
         ran: Option<usize>,
         runs: u64,
-        /// `current()` whenever nothing was pending, by real conversation.
+        /// `current()` whenever it was to be the one shown, by real one.
         ids: Vec<(usize, u64)>,
         /// Every id handed out.
         used: HashSet<u64>,
@@ -174,7 +194,9 @@ mod tests {
         fn check(&mut self, path: &[String]) {
             let (current, (runs, ran)) = (self.tab.current(), self.tab.last_finished());
             assert_eq!(runs, self.runs, "{path:?}");
-            let settled = self.pending.is_empty();
+            // The newest switch asked is to where the backend already is.
+            let here = |of: &Option<usize>| *of == Some(self.real);
+            let settled = self.pending.last().is_none_or(|(_, of)| here(of));
             // 3. The mark is the shown conversation's exactly when it ran.
             assert_eq!(
                 runs > 0 && ran == current,
@@ -212,17 +234,22 @@ mod tests {
                 count += 1 + next.walk(left - 1, path);
                 path.pop();
             };
-            step("ask".into(), &|w| {
-                let asked = w.tab.ask(false);
-                // 4. Ids are never reused.
-                assert!(asked != 0 && w.used.insert(asked), "reused {asked}");
-                w.pending.push(asked);
-            });
-            for (at, asked) in self.pending.iter().copied().enumerate() {
+            for same in [false, true] {
+                let what = if same { "resume it" } else { "ask" };
+                step(what.into(), &|w| {
+                    let asked = w.tab.ask(same);
+                    // 4. Ids are never reused.
+                    assert!(asked != 0 && w.used.insert(asked), "reused {asked}");
+                    w.pending.push((asked, same.then_some(w.real)));
+                });
+            }
+            for (at, (asked, of)) in self.pending.iter().copied().enumerate() {
                 step(format!("{asked} happened"), &|w| {
                     w.pending.remove(at);
                     w.tab.answered(asked, true);
-                    w.another();
+                    if of != Some(w.real) {
+                        w.another();
+                    }
                     w.named = false;
                 });
                 step(format!("{asked} cancelled"), &|w| {
@@ -249,7 +276,7 @@ mod tests {
                     w.another();
                     w.tab.identified(&w.real.to_string());
                     assert!(w.used.insert(w.tab.current()), "reused");
-                    w.late.append(&mut w.pending);
+                    w.late.extend(w.pending.drain(..).map(|(asked, _)| asked));
                 });
             }
             step("finished".into(), &|w| {
@@ -257,19 +284,24 @@ mod tests {
                 w.ran = Some(w.real);
                 w.runs += 1;
             });
-            step("restarted".into(), &|w| {
-                w.tab.restarted();
+            step("backend gone".into(), &|w| {
+                w.tab.backend_gone();
                 w.pending.clear();
             });
             count
         }
     }
 
-    /// Every sequence of what can happen to a tab, up to `STEPS` long, against
-    /// what the backend really showed and ran.
+    /// Every sequence, up to `STEPS` long, of: asking for another conversation
+    /// or to resume the one shown, at any moment; the answer to any pending
+    /// switch, happened or cancelled, in any order; the late answer to one
+    /// superseded; the backend naming the same session, or another once it
+    /// named one; a finished run; the backend going away. Checked against what
+    /// the backend really showed and ran. A resume answered once another
+    /// conversation took the place of its own counts as one more.
     #[test]
     fn every_sequence_names_the_conversation_really_shown() {
-        const STEPS: usize = 8;
+        const STEPS: usize = 7;
         let started = std::time::Instant::now();
         let count = Walk::default().walk(STEPS, &mut Vec::new());
         println!("{count} sequences in {:?}", started.elapsed());

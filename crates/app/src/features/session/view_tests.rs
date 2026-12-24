@@ -7583,16 +7583,17 @@ fn only_another_session_replaces_the_conversation(cx: &mut TestAppContext) {
     assert_eq!(conversation(cx), 0, "resuming the one shown");
 
     view.update_in(cx, |view, window, cx| view.new_session(window, cx));
-    assert_eq!(conversation(cx), 1, "counted when asked");
+    // The resume asked took an id too, unused.
+    assert_eq!(conversation(cx), 2, "counted when asked");
     backend.settle(&view, cx, get_states(2));
-    assert_eq!(conversation(cx), 1);
+    assert_eq!(conversation(cx), 2);
 
     view.update(cx, |view, cx| {
         view.session_file = Some(shown.clone());
         view.open_session(other.clone(), cx);
     });
     backend.settle(&view, cx, get_states(3));
-    assert_eq!(conversation(cx), 2);
+    assert_eq!(conversation(cx), 3);
     backend.stop(&view, cx);
 }
 
