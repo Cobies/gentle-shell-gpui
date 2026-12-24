@@ -5508,6 +5508,141 @@ test('one action in the composer: Stop while the agent works and nothing is type
   assert.equal(all(root).filter((n) => String(n.className).split(' ').includes('stop')).length, 0, 'no separate Stop button');
 });
 
+// A working session with `steering` and `followUp` queued, whose agent answers
+// each command with `reply(command)` (thrown: refused); `sent` is every command.
+async function queuedOf(t, { steering = [], followUp = [] }, reply = () => ({})) {
+  app.useTexts(botCatalog);
+  const env = conversationOf(t, { id: 's1', state: 'working', title: 'Busy', cwd: '/work/x' });
+  env.stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
+  await settle();
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path !== 'api/command') return answer({});
+    const { command } = JSON.parse(options.body);
+    if (!['clear_queue', 'abort', 'steer', 'follow_up', 'prompt'].includes(command.type)) return answer({});
+    sent.push(command);
+    return reply(command);
+  });
+  env.stream.fire('record', { type: 'queue_update', steering, followUp });
+  await settle();
+  const field = byTag(classed(env.root, 'composer')[0], 'TEXTAREA')[0];
+  return { ...env, sent, field, rows: () => byTag(classed(env.root, 'queued')[0], 'LI').map(textOf) };
+}
+// What `clear_queue` answers: Pi's whole reply, its texts in `data`.
+const taken = (steering, followUp = []) => answer({ type: 'response', success: true, data: { steering, followUp } });
+const refusal = (error) => answer({ error }, 409);
+
+test('editing a queued message brings it to the composer ahead of the draft and queues the others again in order', async (t) => {
+  const { root, stream, sent, field } = await queuedOf(t, { steering: ['one', 'two', 'three'], followUp: ['later'] },
+    (x) => (x.type === 'clear_queue' ? taken(['one', 'two', 'three'], ['later']) : answer({})));
+  field.value = 'my draft';
+  await buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'steer', message: 'one' }, { type: 'steer', message: 'three' }, { type: 'follow_up', message: 'later' }]);
+  assert.equal(field.value, 'two\n\nmy draft');
+  stream.fire('record', { type: 'queue_update', steering: ['one', 'three'], followUp: ['later'] });
+  await settle();
+  assert.match(textOf(classed(root, 'queued')[0]), /3 queued/);
+});
+
+test('a queued message delivered before its edit is not invented: the rest is queued again and the draft stays', async (t) => {
+  const { root, sent, field } = await queuedOf(t, { steering: ['same', 'same'] },
+    (x) => (x.type === 'clear_queue' ? taken(['same']) : answer({})));
+  field.value = 'my draft';
+  await all(root).filter((n) => n.getAttribute?.('aria-label') === 'Edit queued message: same')[0].click();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'steer', message: 'same' }]);
+  assert.equal(field.value, 'my draft');
+  assert.match(root.textContent, /That message was already sent/);
+});
+
+test('an edit that finds the turn over sends nothing: every message waits in the composer, the edited one first', async (t) => {
+  let release;
+  const { root, stream, sent, field } = await queuedOf(t, { steering: ['one', 'two'] }, () => new Promise((resolve) => { release = resolve; }));
+  const editing = buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  stream.fire('record', { type: 'agent_end', messages: [] });
+  await settle();
+  release(taken(['one', 'two']));
+  await editing;
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }]);
+  assert.equal(field.value, 'two\n\none');
+});
+
+test('a message refused when queued again waits in the composer, and a failed edit leaves the queue as it was', async (t) => {
+  let broken = false;
+  const { root, stream, sent, field, rows } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (broken || x.type === 'steer' ? refusal('the agent said no') : taken(['one', 'two'])));
+  await buttonNamed(root, 'Edit queued message: two').click();
+  await settle();
+  assert.equal(field.value, 'one\n\ntwo');
+  assert.match(root.textContent, /the agent said no/);
+  stream.fire('record', { type: 'queue_update', steering: ['three'], followUp: [] });
+  await settle();
+  broken = true;
+  await buttonNamed(root, 'Edit queued message: three').click();
+  await settle();
+  assert.deepEqual(rows(), ['threeEdit'], 'its row is back');
+  assert.equal(field.value, 'one\n\ntwo');
+  assert.deepEqual(sent.map((x) => x.type), ['clear_queue', 'steer', 'clear_queue']);
+});
+
+test('Send now stops the turn and sends everything queued as one new prompt', async (t) => {
+  const { root, sent, field } = await queuedOf(t, { steering: ['one'], followUp: ['later'] },
+    (x) => (x.type === 'clear_queue' ? taken(['one'], ['later']) : answer({})));
+  field.value = 'my draft';
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'abort' }, { type: 'prompt', message: 'one\n\nlater' }]);
+  assert.equal(field.value, 'my draft');
+});
+
+test('Send now keeps the messages in the composer when the turn could not be stopped', async (t) => {
+  const { root, sent, field } = await queuedOf(t, { steering: ['one'] },
+    (x) => (x.type === 'abort' ? refusal('the agent said no') : taken(['one'])));
+  await buttonNamed(root, 'Send now').click();
+  await settle();
+  assert.deepEqual(sent.map((x) => x.type), ['clear_queue', 'abort']);
+  assert.equal(field.value, 'one');
+  assert.match(root.textContent, /Couldn't stop it: the agent said no/);
+});
+
+test('Stop puts the queued messages in the composer, unsent, and still stops when the queue can’t be read', async (t) => {
+  let broken = false;
+  const { root, sent, field } = await queuedOf(t, { steering: ['one'], followUp: ['later'] },
+    (x) => (x.type !== 'clear_queue' ? answer({}) : broken ? refusal('unknown command') : taken(['one'], ['later'])));
+  const stop = () => buttonNamed(root, 'Stop the agent').click();
+  await stop();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'abort' }]);
+  assert.equal(field.value, 'one\n\nlater');
+  field.value = '';
+  await field.fire('input');
+  broken = true;
+  sent.length = 0;
+  await stop();
+  await settle();
+  assert.deepEqual(sent, [{ type: 'clear_queue' }, { type: 'abort' }]);
+  assert.equal(field.value, '');
+});
+
+test('nothing is sent ahead of the queue while an edit waits, and leaving the screen queues every message again', async (t) => {
+  let release;
+  const { root, view, sent, field } = await queuedOf(t, { steering: ['one', 'two'] },
+    (x) => (x.type === 'clear_queue' ? new Promise((resolve) => { release = resolve; }) : answer({})));
+  const editing = buttonNamed(root, 'Edit queued message: one').click();
+  await settle();
+  field.value = 'too early';
+  await classed(root, 'composer')[0].fire('submit');
+  assert.deepEqual(sent, [{ type: 'clear_queue' }]);
+  view.leave();
+  release(taken(['one', 'two']));
+  await editing;
+  await settle();
+  assert.deepEqual(sent.slice(1), [{ type: 'steer', message: 'one' }, { type: 'steer', message: 'two' }]);
+});
+
 test('a photo attached while the agent works turns Stop into Send: the tap sends it as a steer and never stops the agent', async (t) => {
   // The picked file read as a browser reads it, to the bytes of `pic()`.
   globalThis.FileReader = class { readAsDataURL(file) { this.result = `data:${file.type};base64,${PNG}`; queueMicrotask(() => this.onload()); } };

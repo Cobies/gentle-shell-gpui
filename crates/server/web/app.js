@@ -2361,6 +2361,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
       noteTool(item);
     }
     c.working = streaming;
+    // The host says how many wait, not which: none left is all it can tell.
+    if (snap?.state?.pendingMessageCount === 0) c.queue = [];
     const entry = session();
     c.startedAt = c.working ? (entry?.state === 'working' && validTime(entry.since) && entry.since) || Date.now() : null;
     c.model = snap?.state?.model?.id || null;
@@ -2517,7 +2519,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         }
         break;
       case 'queue_update':
-        c.queue = [...(r.steering || []), ...(r.followUp || [])].map(String);
+        c.queue = queueOf(r);
         break;
       case 'auto_retry_start':
         push({ kind: 'notice', tone: 'warn', text: `Retrying (${r.attempt || 0}/${r.maxAttempts || 0}): ${r.errorMessage || 'provider error'}` });
@@ -2539,6 +2541,24 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   return { c, loadSnapshot, applyRecord, answered, prepend };
 }
 
+// The messages waiting behind a turn, as Pi's `queue_update` and `clear_queue`
+// list them, in delivery order; `type` is the command that queues each again.
+const queueOf = (r) => [['steer', r?.steering], ['follow_up', r?.followUp]]
+  .flatMap(([type, texts]) => (Array.isArray(texts) ? texts : []).map((text) => ({ type, text: String(text) })));
+
+// Where message `at` of the queue `shown` is in what `clear_queue` `returned`,
+// or -1 once delivered. The desktop's rule (gentle-core, message_queue.rs): Pi
+// delivers from the front of each queue and adds at its end, so what returns is
+// the shown one less its first ones; an equal text left behind isn't taken for it.
+function findQueued(returned, shown, at) {
+  const same = (list) => list.map((_, i) => i).filter((i) => list[i].type === shown[at].type);
+  const was = same(shown);
+  const now = same(returned);
+  let gone = 0;
+  while (!was.slice(gone).every((i, n) => returned[now[n]]?.text === shown[i].text)) gone += 1;
+  return now[was.indexOf(at) - gone] ?? -1;
+}
+
 export function conversation(machineId, sessionId, { backHref = '#/', backLabel = 'Back to Inbox', closeHref = backHref } = {}) {
   const mount = screen;
   let left = false;
@@ -2556,6 +2576,10 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     refusals: 0, // the host refused the stream this many times in a row
     gone: false, // and lists no such session
     asked: null, // the questions as last drawn
+    queueDrawn: null, // and the queue
+    editing: false, // an edit took the queue out and is putting the rest back
+    stopping: false, // Stop or Send now is on its way
+    queuedPhotos: false, // a photo sent from here may be in the queue
     stick: true, // the transcript follows its end until the reader scrolls up
   });
   const expanded = new Set(); // the tool calls and thoughts the reader opened, by id
@@ -2598,7 +2622,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   const stripNow = h('span', { class: 'now' });
   const strip = h('div', { class: 'strip', hidden: true }, stripIcon, stripLabel, elapsedText, stripNow);
   const stopError = h('p', { class: 'err', role: 'alert' });
-  const queued = h('ul', { class: 'queued', 'aria-label': 'Queued messages' });
+  const queued = h('section', { class: 'queued', 'aria-label': ui('queue_label') });
   const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: () => {
     grow();
     drawAct();
@@ -2621,7 +2645,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   const act = h('button', { class: 'act', type: 'submit', 'aria-label': 'Send', onclick: (e) => {
     if (act.dataset.mode === 'stop') {
       e.preventDefault();
-      stop();
+      return stop();
     }
   } }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
@@ -3082,7 +3106,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       c.asked = asked;
       refill(asks, [...c.questions.values()].map(askCard));
     }
-    refill(queued, c.queue.map((text) => h('li', {}, `Queued · ${firstLine(text, 120)}`)));
+    drawQueue(working && !off);
     drawTodo();
     drawBar();
 
@@ -3093,6 +3117,27 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     input.placeholder = waits ? ui('composer_waits') : working ? 'Steer the agent…' : 'Message the agent…';
     drawAct();
     follow();
+  }
+
+  // Redrawn only when it changes: a tap isn't lost while records stream in.
+  function drawQueue(live) {
+    if (!c.queue.length) c.queuedPhotos = false;
+    const can = live && !c.stopping && !c.editing;
+    const drawn = JSON.stringify([c.queue, can, c.queuedPhotos]);
+    if (drawn === c.queueDrawn) return;
+    c.queueDrawn = drawn;
+    const n = c.queue.length;
+    refill(queued, n ? [
+      h('div', { class: 'qhead' }, h('span', {}, ui('queue_count', { n })),
+        can ? h('button', { class: 'ghost', type: 'button', 'data-key': 'queue-send', onclick: () => stop(true) }, icon('up'), ui('queue_send_now')) : null),
+      can && c.queuedPhotos ? h('p', { class: 'hint' }, ui('queue_photos')) : null,
+      h('ul', {}, c.queue.map(({ text }, at) => {
+        const line = h('span', { class: 'qt' }, firstLine(text, 120));
+        return h('li', {}, can
+          ? h('button', { type: 'button', 'data-key': `queue-${at}`, 'aria-label': ui('queue_edit_label', { text: firstLine(text, 120) }), onclick: () => editQueued(at) }, line, h('span', { class: 'qe' }, ui('queue_edit')))
+          : line);
+      })),
+    ] : []);
   }
 
   function drawAct() {
@@ -3107,7 +3152,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
       act.dataset.mode = mode;
       act.replaceChildren(...(mode === 'stop' ? [icon('stop', 'fill')] : [icon('up')]));
     }
-    act.disabled = mode === 'send' && (blocked || c.sending || c.switching || c.replaced);
+    act.disabled = mode === 'send' ? blocked || c.sending || c.switching || Boolean(c.replaced) || c.editing : c.stopping || c.editing;
     act.classList.toggle('idle', mode === 'send' && empty);
     act.setAttribute('aria-label', mode === 'stop' ? 'Stop the agent' : working ? 'Send to the running agent' : 'Send');
   }
@@ -3184,7 +3229,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   async function send() {
     const text = input.value.trim();
-    if ((!text && !images.length) || c.sending || c.switching || c.replaced || input.disabled) return;
+    if ((!text && !images.length) || c.sending || c.switching || c.replaced || c.editing || input.disabled) return;
     // Alone, as on the desktop; with anything more it is a message.
     if (!images.length && text === '/resume') return showResume();
     if (!images.length && text === '/reload') return reload();
@@ -3197,6 +3242,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
     try {
       await command(cmd);
+      if (steer && sent.length) c.queuedPhotos = true;
       if (input.value.trim() === text) input.value = '';
       images.splice(0, images.length, ...images.filter((x) => !sent.includes(x)));
       drawThumbs();
@@ -3208,15 +3254,89 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     drawChrome();
   }
 
-  async function stop() {
-    act.disabled = true;
-    stopError.textContent = '';
-    try {
-      await request('api/command', { machine: machineId, session: sessionId, command: { type: 'abort' } });
-    } catch (error) {
-      stopError.textContent = `Couldn't stop it: ${error.message}`;
+  // Put `texts` in the composer ahead of the draft, a blank line apart.
+  function putAhead(texts) {
+    input.value = [...texts, input.value].filter((text) => text.trim()).join('\n\n');
+    grow();
+  }
+
+  // Take every queued message out: Pi can't take one, and gives texts only.
+  const clearQueue = async () => queueOf((await command({ type: 'clear_queue' }))?.data);
+
+  // Queue `messages` again in their order; the texts refused are returned.
+  async function requeue(messages) {
+    const refused = [];
+    for (const { type, text } of messages) {
+      try {
+        await command({ type, message: text });
+      } catch (error) {
+        refused.push(text);
+        stopError.textContent = error.message;
+      }
     }
-    drawAct();
+    return refused;
+  }
+
+  // Edit message `at` of the queue without stopping the turn, as the desktop
+  // does: it goes to the composer and the others are queued again. Once the
+  // turn is over nothing is sent unasked, so they all wait in the composer.
+  async function editQueued(at) {
+    if (c.editing || c.stopping || c.switching || c.replaced) return;
+    const shown = c.queue;
+    c.editing = true;
+    c.queue = [];
+    stopError.textContent = '';
+    drawChrome();
+    try {
+      const returned = await clearQueue();
+      const found = findQueued(returned, shown, at);
+      const others = returned.filter((_, i) => i !== found);
+      if (left) {
+        await requeue(returned); // no composer left to keep it
+        return;
+      }
+      if (found < 0) stopError.textContent = ui('queue_gone');
+      const edited = found < 0 ? [] : [returned[found].text];
+      if (isWorking()) {
+        putAhead(edited);
+        putAhead(await requeue(others));
+      } else putAhead([...edited, ...others.map(({ text }) => text)]);
+      if (edited.length) input.focus();
+    } catch (error) {
+      if (!c.queue.length && isWorking()) c.queue = shown;
+      stopError.textContent = error.message;
+    }
+    c.editing = false;
+    drawChrome();
+  }
+
+  // Stop the turn. What was queued for it comes out first, or Pi would go on
+  // with it, and waits in the composer; `sendQueued` (Send now) sends it as a
+  // new prompt instead, once the turn has stopped.
+  async function stop(sendQueued = false) {
+    if (c.stopping || c.editing) return;
+    c.stopping = true;
+    stopError.textContent = '';
+    drawChrome();
+    // A queue that can't be taken out stays: Pi goes on with it, nothing is lost.
+    const messages = await clearQueue().catch(() => []);
+    const texts = messages.map(({ text }) => text);
+    let kept = texts;
+    let stopped = false;
+    try {
+      await command({ type: 'abort' });
+      stopped = true;
+      if (sendQueued && texts.length) {
+        await command({ type: 'prompt', message: texts.join('\n\n') });
+        kept = [];
+      }
+    } catch (error) {
+      stopError.textContent = stopped ? error.message : `Couldn't stop it: ${error.message}`;
+    }
+    if (left && kept.length) await requeue(messages); // no composer left to keep it
+    else putAhead(kept);
+    c.stopping = false;
+    drawChrome();
   }
 
   // Clear the composer of the command it ran, unless it was edited since.
