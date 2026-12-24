@@ -10,7 +10,6 @@ import {
   groupOf,
   joinPath,
   parentPath,
-  profilesOf,
   renderItem,
   routeParts,
   testSummary,
@@ -1608,19 +1607,6 @@ test('an expanded tool shows its output in its own contained scroll', () => {
   assert.match(rule('.tool-line'), /text-overflow: ellipsis|overflow: hidden/);
 });
 
-test('the Profiles sheet names the machine whose profiles it shows when it is not the host', () => {
-  const there = profilesOf({ id: 'ssh://me@bee', name: 'bee', host: false });
-  assert.equal(there.title, 'Profiles on bee');
-  assert.equal(there.using('openai'), 'Using \u201copenai\u201d in this session on bee.');
-  assert.equal(there.failed('the session did not answer the request'), 'bee can\u2019t show its profiles here: the session did not answer the request');
-  assert.match(there.empty, /No profiles on bee yet/);
-  const here = profilesOf({ id: 'this', name: 'mac', host: true });
-  assert.equal(here.title, 'Profiles');
-  assert.equal(here.using('openai'), 'Using \u201copenai\u201d in this session.');
-  assert.equal(here.failed('nope'), 'nope');
-  assert.equal(profilesOf(null).title, 'Profiles');
-});
-
 const botCatalog = JSON.parse(readFileSync(new URL('../../../core/locales/en.json', import.meta.url), 'utf8'));
 const thisBot = '0000000000000001';
 const thatBot = '0000000000000002';
@@ -2646,7 +2632,7 @@ function page(t, machines = [], route) {
   const bar = new Dom('p');
   app.useShell(root, bar);
   app.useTexts(botCatalog);
-  Object.assign(app.state, { machines, linked: true, tried: true, filter: null, latest: new Map(), unsent: new Map(), openShown: false });
+  Object.assign(app.state, { machines, linked: true, tried: true, filter: null, latest: new Map(), unsent: new Map(), profileEdits: new Map(), openShown: false });
   t.mock.method(globalThis, 'fetch', route ?? (async (path, request) => answer({ ok: true, success: true, data: {}, session: 's9', _path: path, _body: request?.body })));
   t.after(() => {
     for (const leave of leaves) leave();
@@ -5990,8 +5976,8 @@ test('a sheet has a grabber, makes the page inert, keeps Tab inside and gives fo
   void sheet;
 });
 
-// The search row the model and the profile sheets open with. The models and
-// profiles are the ones those sheets already list, and `route` answers them.
+// The search row the model sheet opens with. The models are the ones it already
+// lists, and `route` answers them.
 const modelList = [
   { id: 'opus-5.5', name: 'Opus 5.5', provider: 'anthropic', contextWindow: 200000, reasoning: true },
   { id: 'sonnet-5.5', name: 'Sonnet 5.5', provider: 'anthropic', contextWindow: 200000, reasoning: true, input: ['text', 'image'] },
@@ -5999,12 +5985,6 @@ const modelList = [
   { id: 'gemini-3-pro', name: 'Gemini 3 Pro', provider: 'google', contextWindow: 1000000, reasoning: true },
   { id: 'gpt-5.2', name: 'GPT-5.2', provider: 'openai', contextWindow: 400000, reasoning: true },
 ];
-const profileSet = {
-  balanced: { orchestrator: { model: 'Opus 5.5', thinking: 'medium' } },
-  'deep-review': { orchestrator: { model: 'Opus 5.5', thinking: 'high' } },
-  'fast-triage': { orchestrator: { model: 'Haiku 4.5', thinking: 'low' } },
-  reviewer: { orchestrator: { model: 'Sonnet 5.5', thinking: 'medium' } },
-};
 function listSheet(t, route) {
   const env = page(t, [studio([{ id: 's1', state: 'idle', title: 'Work', cwd: '/work/x' }])], route);
   const view = app.conversation('m', 's1');
@@ -6095,44 +6075,846 @@ test('the model sheet filters as the reader types, keeps only the provider heade
   assert.equal(ofClass(env.appEl, 'sheet-back').length, 0, 'the sheet closes on the model it applied');
 });
 
-test('the profile sheet searches the names and the summary each profile already shows', async (t) => {
+// Profiles. A session on `studio` whose Gentle Shell answers as its Desktop
+// contract says (gentle-pi, docs/desktop-rpc.md): `shell` is its store, `on` what
+// it answers instead to a method, `asked` every request made of it.
+const OPUS = 'bridge/claude-opus-5-6';
+const ASTRA = 'openai/gpt-6.3-astra';
+const SOL = 'openai/gpt-6.2-sol';
+const profileModels = [
+  { provider: 'bridge', id: 'claude-opus-5-6', name: 'Opus 5.6', api: 'x', reasoning: true },
+  { provider: 'openai', id: 'gpt-6.3-astra', name: 'Astra', api: 'openai-responses', reasoning: true },
+  { provider: 'openai', id: 'gpt-6.2-sol', name: 'Sol', api: 'openai-responses', reasoning: true },
+];
+const profileAgents = ['gentle-ai-worker', 'gentle-ai-explore', 'jd-fix-agent', 'mine'];
+const refusedWith = (code, message = code) => answer({ ok: false, error: { code, message } });
+const lostAnswer = () => answer({ error: 'the session did not answer the request' }, 502);
+const saves = (asked) => asked.filter(([method, params]) => method === 'save_profile' && params.draft.config).map(([, params]) => params);
+const asksOf = (asked, wanted) => asked.filter(([method]) => method === wanted).map(([, params]) => params);
+async function profilesPage(t, { profiles, active = 'work', workflow, binding = { kind: 'explicit', profile: 'fable', origin: 'session' }, on = {}, sessions = 1, models = () => answer({ success: true, data: { models: profileModels } }) } = {}) {
+  const shell = { active, workflow, binding, profiles: profiles ?? {
+    work: { orchestrator: { model: OPUS, thinking: 'high' }, 'gentle-ai-worker': { model: OPUS, thinking: 'high', later: { kept: 1 } }, 'jd-fix-agent': { model: SOL, thinking: 'low' }, elsewhere: { model: 'x/y' } },
+    fable: { orchestrator: { model: ASTRA, thinking: 'high', tier: 'fast' } },
+  } };
   const asked = [];
-  const env = listSheet(t, async (path, request) => {
-    if (path === 'api/desktop' && request?.method === 'POST') {
-      const { method, params } = JSON.parse(request.body);
-      asked.push([method, params]);
-      if (method === 'get_config') return answer({ data: { value: { profiles: profileSet, active: 'balanced' } } });
-      if (method === 'apply_profile') return answer({ data: { status: 'applied' } });
+  const env = page(t, [studio(Array.from({ length: sessions }, (_, i) => ({ id: `s${i + 1}`, state: 'idle', title: 'Work', cwd: '/work/x' })))], async (path, request) => {
+    if (path === 'api/command') {
+      const { command } = JSON.parse(request.body);
+      return command.type === 'get_available_models' ? models() : answer({ success: true, data: {} });
     }
-    return answer({ ok: true, success: true, data: {} });
+    if (path !== 'api/desktop') return answer({ ok: true, data: {} });
+    const { method, params } = JSON.parse(request.body);
+    asked.push([method, params]);
+    const other = await on[method]?.(params, shell);
+    if (other) return other;
+    if (method === 'get_config') return answer({ ok: true, data: { store: 'profiles', status: 'ok', value: { active: shell.active, profiles: shell.profiles, workflow: shell.workflow } } });
+    if (method === 'get_profile_binding') return answer({ ok: true, data: shell.binding });
+    if (method === 'list_agent_definitions') return answer({ ok: true, data: { agents: profileAgents.map((name) => ({ name })) } });
+    if (method === 'save_profile') {
+      if (!params.draft.config) return refusedWith('invalid_request', 'Invalid save_profile parameters');
+      shell.profiles[params.profile] = params.draft.config;
+      return answer({ ok: true, data: { profile: params.profile, status: 'saved', notes: [{ level: 'info', text: `Saved "${params.profile}".` }] } });
+    }
+    if (method === 'apply_profile') {
+      shell.binding = { kind: 'explicit', profile: params.profile, origin: 'session' };
+      return answer({ ok: true, data: { status: 'applied', notes: [] } });
+    }
+    return answer({ ok: true, data: {} });
   });
-  await settle();
-  await buttonNamed(env.root, 'Profiles').click();
-  await settle();
+  const enter = async (session = 's1') => {
+    const view = app.conversation('m', session);
+    env.leaves.push(() => view.leave());
+    env.sources.at(-1).fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [] });
+    for (let i = 0; i < 6; i += 1) await settle();
+  };
+  await enter();
+  const back = () => ofClass(env.appEl, 'sheet-back')[0];
   const body = () => sheetBodyOf(env);
-  assert.equal(textOf(byTag(ofClass(env.appEl, 'sheet-back')[0], 'H2')[0]), 'Profiles');
-  assert.equal(searchField(body()).getAttribute('aria-label'), 'Search profiles');
-  assert.equal(countLine(body()), '4 profiles');
-  assert.deepEqual(shownRows(body()), ['balanced', 'deep-review', 'fast-triage', 'reviewer']);
-  await typed(body, 'rev');
-  assert.deepEqual(shownRows(body()), ['deep-review', 'reviewer']);
-  assert.equal(countLine(body()), '2 of 4 profiles · matching “rev”');
-  // What the profile sets is searched too, not only its name.
-  await typed(body, 'sonnet');
-  assert.deepEqual(shownRows(body()), ['reviewer']);
-  assert.equal(countLine(body()), '1 of 4 profiles · matching “sonnet”');
-  await typed(body, 'zzz');
-  assert.equal(noMatch(body()).hidden, false);
-  assert.equal(textOf(byTag(noMatch(body()), 'H3')[0]), 'No profile matches');
-  assert.match(textOf(byTag(noMatch(body()), 'P')[0]), /“zzz”/);
-  await buttonNamed(noMatch(body()), 'Show every profile').click();
-  assert.deepEqual(shownRows(body()).length, 4);
-  assert.equal(countLine(body()), '4 profiles');
-  // Applying one still works exactly as before, from the list the search drew.
-  await byTag(listRows(body()).find((li) => rowName(li) === 'reviewer'), 'BUTTON')[0].click();
+  const button = (name) => byTag(back(), 'BUTTON').find((b) => b.getAttribute('aria-label') === name || textOf(b) === name || textOf(byTag(b, 'B')[0] ?? b) === name || byTag(b, 'B')[0]?.childNodes[0].textContent === name);
+  const tap = async (name) => {
+    assert.ok(button(name), `a button “${name}” in: ${textOf(back())}`);
+    await button(name).click();
+    await settle();
+    await settle();
+  };
+  const open = async (...path) => {
+    await ofClass(env.root, 'cbar')[0].childNodes.find((b) => /^Profiles/.test(b.getAttribute('aria-label'))).click();
+    await settle();
+    await settle();
+    for (const name of path) await tap(name);
+  };
+  // What a row of the sheet says under its name.
+  const says = (name) => textOf(button(name) ?? listRows(body()).find((li) => rowName(li) === name)).replace(name, '').trim();
+  return { ...env, shell, asked, enter, back, body, button, tap, open, says, title: () => textOf(byTag(back(), 'H2')[0]),
+    status: () => ofClass(back(), 'told').map(textOf).join(' '), chip: () => ofClass(env.root, 'cbar')[0].childNodes.find((b) => /^Profiles/.test(b.getAttribute('aria-label'))) };
+}
+
+test('the profile chip and the list show the session’s profile, not the default, and name the machine', async (t) => {
+  const phone = await profilesPage(t);
+  assert.equal(textOf(phone.chip()), 'fable');
+  await phone.open();
+  assert.equal(phone.title(), 'Profiles on studio');
+  assert.deepEqual(shownRows(phone.body()).map((name) => name.replace(/ .*/, '')), ['fablesession', 'workdefault']);
+  assert.match(textOf(phone.body()), /In usefable/);
+  assert.match(phone.says('fablesession'), /gpt-6\.3-astra · high/);
+});
+
+test('what came of saving or applying is brought in sight, wherever the profile was read', async (t) => {
+  const phone = await profilesPage(t);
+  await phone.open('workdefault', 'Full delegation');
+  for (const act of ['Save 1 change', 'Use in this session']) {
+    phone.body().scrollTop = 900;
+    await phone.tap(act);
+    assert.equal(phone.body().scrollTop, 0, act);
+  }
+});
+
+test('beside a long list the maker chips keep their height, and a profile’s tags go under its name', () => {
+  assert.match(rule('.sheet .flt'), /flex-wrap: wrap/);
+  assert.match(rule('.sheet .flt'), /overflow: visible/, 'one that scrolls is squeezed to nothing');
+  assert.match(rule('.part .opt b'), /flex-wrap: wrap/);
+});
+
+test('a session with no profile known shows none, never the default', async (t) => {
+  for (const on of [{ get_profile_binding: () => refusedWith('unsupported_method') }, { get_profile_binding: () => answer({ ok: true, data: { kind: 'inherited', profile: null, origin: null } }) }]) {
+    await t.test('page', async (t) => {
+      const phone = await profilesPage(t, { on });
+      assert.equal(textOf(phone.chip()), 'Profile');
+    });
+  }
+});
+
+test('the list searches every word, filters by maker with counts, and shows all again when nothing matches', async (t) => {
+  const names = ['solo', ...Array.from({ length: 9 }, (_, i) => `bench-${i + 1}`), 'claude', 'claude-b'];
+  const phone = await profilesPage(t, { profiles: Object.fromEntries(names.map((name) => [name, { orchestrator: { model: name.startsWith('claude') ? OPUS : ASTRA, thinking: name === 'claude-b' ? 'low' : 'high' } }])), active: 'solo', binding: { kind: 'explicit', profile: 'claude' } });
+  await phone.open();
+  const heads = () => ofClass(phone.body(), 'shead').map((head) => [textOf(head), head.getAttribute('aria-expanded')]);
+  assert.deepEqual(heads(), [['bench9', 'false'], ['claude1', 'true']], 'more than eight start folded');
+  await phone.button('bench9').click();
+  assert.deepEqual(heads()[0], ['bench9', 'true']);
+  assert.equal(shownRows(phone.body()).length, 12);
+  await phone.button('bench9').click();
+  const field = searchField(phone.body());
+  assert.equal(field.getAttribute('aria-label'), 'Name, model or effort');
+  const type = async (text) => { field.value = text; await field.fire('input'); };
+  await type('OPUS low');
+  assert.deepEqual(shownRows(phone.body()), ['claude-b']);
+  assert.equal(countLine(phone.body()), '1 of 12 profiles');
+  await type('bench');
+  assert.equal(shownRows(phone.body()).length, 9, 'whatever is folded');
+  await type('');
+  assert.deepEqual(heads()[0], ['bench9', 'false'], 'and it stays folded');
+  assert.equal(phone.button('OpenAI 10').getAttribute('aria-pressed'), 'false');
+  await phone.button('Claude 2').click();
+  assert.equal(phone.button('Claude 2').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(shownRows(phone.body()), ['claudesession', 'claude-b']);
+  await type('nothing like it');
+  assert.equal(textOf(byTag(noMatch(phone.body()), 'H3')[0]), 'No profile matches');
+  await buttonNamed(noMatch(phone.body()), 'Show all 12').click();
+  assert.equal(searchField(phone.body()).value, '');
+  assert.equal(shownRows(phone.body()).length, 3);
+});
+
+test('a profile opens by job, and All agents saves one model for everything with what the phone doesn’t know kept', async (t) => {
+  const phone = await profilesPage(t, { workflow: { work: { orchestratorMode: 'full-delegation' } }, active: 'fable' });
+  await phone.open('work');
+  assert.equal(phone.title(), 'work');
+  assert.deepEqual(ofClass(phone.body(), 'opt').map((row) => textOf(byTag(row, 'B')[0])), ['All agents', 'Orchestrator', 'Explore', 'Build2 agents', 'Review2 agents', 'Other agents']);
+  assert.match(phone.says('All agents'), /mixed models · mixed effort/);
+  assert.match(phone.says('Build2 agents'), /claude-opus-5-6 · high.*1 agent differs from this/);
+  await phone.tap('All agents');
+  assert.equal(phone.title(), 'All agents');
+  await phone.tap('Astra');
+  await phone.tap('Back to work');
+  assert.match(phone.says('All agents'), /gpt-6\.3-astra · mixed effort/);
+  assert.equal(phone.button('Use in this session'), undefined, 'what is applied is the saved version');
+  const before = structuredClone(phone.shell.profiles.work);
+  await phone.tap('Save 7 changes');
+  const [sent, ...more] = saves(phone.asked);
+  assert.equal(more.length, 0);
+  assert.deepEqual(Object.keys(sent).sort(), ['base', 'draft', 'profile']);
+  assert.deepEqual(sent.base, { config: before, orchestratorMode: 'full-delegation', controlledEngineering: false });
+  assert.deepEqual(sent.draft, { orchestratorMode: 'full-delegation', controlledEngineering: false, config: {
+    orchestrator: { model: ASTRA, thinking: 'high' }, 'gentle-ai-worker': { model: ASTRA, thinking: 'high', later: { kept: 1 } }, 'jd-fix-agent': { model: ASTRA, thinking: 'low' }, elsewhere: { model: 'x/y' },
+    'review-refuter': { model: ASTRA }, 'review-validator': { model: ASTRA }, 'gentle-ai-explore': { model: ASTRA }, mine: { model: ASTRA },
+  } });
+  assert.equal(phone.status(), 'Saved “work”.');
+  assert.ok(phone.button('Use in this session'), 'nothing left to save');
+});
+
+test('a job sets all its agents, and one of them on its own; effort and inherit too', async (t) => {
+  const phone = await profilesPage(t);
+  await phone.open('work', 'Build2 agents', 'Opus 5.6', 'medium', 'jd-fix-agent');
+  assert.match(textOf(phone.body()), /Only this agent of Build/);
+  await phone.tap('Sol');
+  await phone.tap('inherit');
+  await phone.tap('Back to Build');
+  assert.match(phone.says('jd-fix-agent'), /gpt-6\.2-sol · inherited effort/);
+  await phone.tap('Back to work');
+  await phone.tap('Save 2 changes');
+  const [{ draft }] = saves(phone.asked);
+  assert.deepEqual([draft.config['gentle-ai-worker'].thinking, draft.config['jd-fix-agent']], ['medium', { model: SOL }]);
+});
+
+test('Fast shows only where the model offers it, says what it costs, and saves', async (t) => {
+  const phone = await profilesPage(t);
+  await phone.open('work', 'Orchestrator');
+  assert.equal(phone.button('Fast'), undefined);
+  await phone.tap('Sol');
+  assert.match(textOf(phone.button('Fast')), /uses more of your OpenAI plan/);
+  assert.equal(phone.button('Fast').getAttribute('role'), 'switch');
+  await phone.tap('Fast');
+  assert.equal(phone.button('Fast').getAttribute('aria-checked'), 'true');
+  await phone.tap('Back to work');
+  assert.match(phone.says('Orchestrator'), /gpt-6\.2-sol · high · Fast/);
+  await phone.tap('All agents');
+  assert.equal(phone.button('Fast').getAttribute('aria-checked'), 'false', 'the fix agent offers it too');
+  await phone.tap('Fast');
+  await phone.tap('Back to work');
+  await phone.tap('Save 3 changes');
+  const { config } = saves(phone.asked)[0].draft;
+  assert.deepEqual([config.orchestrator.tier, config['jd-fix-agent'].tier, config['gentle-ai-worker'].tier], ['fast', 'fast', undefined]);
+});
+
+test('who writes code and Controlled Engineering are edited too, and Discard puts back the saved version', async (t) => {
+  const phone = await profilesPage(t);
+  await phone.open('work', 'Full delegation', 'Controlled Engineering');
+  assert.equal(phone.button('Full delegation').getAttribute('aria-pressed'), 'true');
+  assert.equal(phone.button('Controlled Engineering').getAttribute('aria-checked'), 'true');
+  assert.ok(phone.button('Save 2 changes'));
+  await phone.tap('Discard');
+  assert.equal(phone.button('Organic').getAttribute('aria-pressed'), 'true');
+  assert.equal(phone.button('Save 2 changes'), undefined);
+  await phone.tap('Controlled Engineering');
+  await phone.tap('Save 1 change');
+  const [{ draft }] = saves(phone.asked);
+  assert.deepEqual([draft.orchestratorMode, draft.controlledEngineering], ['organic', true]);
+});
+
+test('unsaved edits outlive the profile, the sheet and the conversation, and say so', async (t) => {
+  const phone = await profilesPage(t, { sessions: 2 });
+  await phone.open('work', 'Full delegation', 'Back to profiles');
+  assert.match(textOf(listRows(phone.body())[1]), /^workdefaultunsaved/);
+  await phone.tap('Close');
+  assert.equal(phone.back(), undefined);
+  assert.equal(phone.chip().getAttribute('aria-label'), 'Profiles. There are unsaved changes');
+  assert.ok(hasClass(phone.chip(), 'warn'));
+  await phone.enter('s2');
+  assert.ok(hasClass(phone.chip(), 'warn'));
+  await phone.open('workdefaultunsaved');
+  assert.equal(phone.status(), 'The changes you hadn’t saved in “work” are back.');
+  assert.ok(phone.button('Save 1 change'));
+  assert.equal(saves(phone.asked).length, 0);
+  await phone.tap('Save 1 change');
+  await phone.tap('Close');
+  assert.equal(phone.chip().getAttribute('aria-label'), 'Profiles');
+});
+
+test('a profile that changed elsewhere isn’t overwritten: the edits go on top of the latest, saved only when asked', async (t) => {
+  let first = true;
+  const phone = await profilesPage(t, { on: { save_profile: (params, shell) => {
+    if (!params.draft.config || !first) return null;
+    first = false;
+    shell.profiles.work = { ...shell.profiles.work, mine: { model: SOL } };
+    return answer({ ok: true, data: { profile: 'work', status: 'stale', notes: [{ level: 'warning', text: 'changed' }] } });
+  } } });
+  await phone.open('work', 'Orchestrator', 'Astra', 'Back to work', 'Save 1 change');
+  assert.match(phone.status(), /^Not saved: “work” changed elsewhere.*save again\.$/);
+  assert.equal(saves(phone.asked).length, 1, 'never by itself');
+  assert.match(phone.says('Other agents'), /gpt-6\.2-sol/);
+  await phone.tap('Save 1 change');
+  const again = saves(phone.asked)[1];
+  assert.deepEqual([again.base.config.mine, again.base.config.orchestrator.model], [{ model: SOL }, OPUS]);
+  assert.deepEqual([again.draft.config.mine, again.draft.config.orchestrator.model], [{ model: SOL }, ASTRA]);
+});
+
+test('a save that didn’t happen, or may have, says so, keeps the edits and isn’t tried again', async (t) => {
+  for (const [reply, said, offers] of [
+    [() => answer({ ok: true, data: { status: 'not_saved', notes: [{ level: 'error', text: 'profiles.json is invalid.' }] } }), /^“work” wasn’t saved: profiles\.json is invalid\. Your changes are still here\.$/],
+    [() => refusedWith('profile_apply_busy'), /^Not saved: Gentle Shell is applying a profile right now\./],
+    [() => refusedWith('profiles_unavailable', 'Profiles owner unavailable for this session'), /^“work” wasn’t saved: Profiles owner unavailable for this session\. Your changes/],
+    [() => answer({ error: 'no session s1' }), /^“work” wasn’t saved: no session s1\./],
+    [() => answer({ error: 'save_profile takes no x' }, 400), /^“work” wasn’t saved: save_profile takes no x\./],
+    [lostAnswer, /^The answer was lost, so it isn’t known whether “work” was saved\. Your changes are still here\./, 'Read it again'],
+    [() => { throw new TypeError('offline'); }, /^The answer was lost/, 'Read it again'],
+    [() => refusedWith('internal_error'), /^The answer was lost/, 'Read it again'],
+    [() => answer({ ok: true, data: null }), /^The answer was lost/, 'Read it again'],
+  ]) {
+    await t.test('page', async (t) => {
+      const phone = await profilesPage(t, { on: { save_profile: (params) => (params.draft.config ? reply() : null) } });
+      await phone.open('work', 'Full delegation', 'Save 1 change');
+      assert.match(phone.status(), said);
+      assert.equal(saves(phone.asked).length, 1);
+      assert.equal(phone.button('Full delegation').getAttribute('aria-pressed'), 'true');
+      assert.ok(phone.button('Save 1 change'));
+      assert.equal(Boolean(phone.button('Read it again')), Boolean(offers));
+    });
+  }
+});
+
+test('after a lost answer, reading the profile again says whether it was saved', async (t) => {
+  for (const [saved, said] of [[true, /^“work” already has your changes\./], [false, /^“work” was read again and doesn’t have these changes\./]]) {
+    await t.test('page', async (t) => {
+      const phone = await profilesPage(t, { on: { save_profile: (params, shell) => {
+        if (!params.draft.config) return null;
+        if (saved) shell.profiles.work = params.draft.config;
+        return lostAnswer();
+      } } });
+      await phone.open('work', 'Orchestrator', 'Astra', 'Back to work', 'Save 1 change', 'Read it again');
+      assert.match(phone.status(), said);
+      assert.equal(Boolean(phone.button('Save 1 change')), !saved);
+      assert.equal(saves(phone.asked).length, 1);
+    });
+  }
+});
+
+test('unsaved edits of a profile deleted there are said, not dropped, until discarded', async (t) => {
+  const phone = await profilesPage(t, { on: { save_profile: (params, shell) => {
+    if (!params.draft.config) return null;
+    delete shell.profiles.work;
+    return answer({ ok: true, data: { status: 'stale', notes: [] } });
+  } } });
+  await phone.open('work', 'Full delegation', 'Save 1 change');
+  assert.equal(phone.title(), 'Profiles on studio');
+  assert.match(textOf(phone.body()), /“work” no longer exists on studio, so its unsaved changes can’t be saved\./);
+  await phone.tap('Discard');
+  assert.doesNotMatch(textOf(phone.body()), /no longer exists/);
+});
+
+test('saving the default says its confirmation is given on the computer, and never sends one', async (t) => {
+  const phone = await profilesPage(t, { on: { save_profile: (params) => (params.draft.config
+    ? answer({ ok: true, data: { status: 'saved', notes: [{ level: 'info', text: 'Saved "work". The global routing was not refreshed; Make default refreshes it.' }], confirmation: { title: 'Apply?', message: 'x', token: '9b07' } } }) : null) } });
+  await phone.open('work', 'Full delegation', 'Save 1 change');
+  assert.match(phone.status(), /^Saved “work”\. It is the default for new sessions.*make it the default again on studio: the phone can’t confirm that\.$/);
+  assert.equal(phone.button('Save 1 change'), undefined);
+  assert.ok(phone.asked.every(([, params]) => !('confirmation' in params)));
+});
+
+test('a profile is applied to the session only, and the chip follows', async (t) => {
+  const phone = await profilesPage(t);
+  await phone.open('workdefault', 'Use in this session');
+  assert.deepEqual(asksOf(phone.asked, 'apply_profile'), [{ profile: 'work', mode: 'session' }]);
+  assert.equal(phone.status(), 'Using “work” in this session on studio.');
+  assert.equal(textOf(phone.chip()), 'work');
+  assert.match(textOf(phone.body()), /On studio · In this session · Default for new sessions/);
+  assert.ok(phone.button('Apply to this session again'), 'a save doesn’t reach a session that has it');
+  for (const other of ['Make default', 'Delete', 'Export', 'Import', 'New profile', 'Rename', 'Duplicate']) assert.equal(phone.button(other), undefined);
+});
+
+test('an apply that didn’t happen, or may have, says so and isn’t tried again', async (t) => {
+  for (const [reply, said] of [
+    [() => answer({ ok: true, data: { status: 'not_applied', notes: [{ level: 'warning', text: 'No sign-in.' }] } }), '“work” wasn’t applied.No sign-in.'],
+    [() => refusedWith('profile_apply_busy'), 'Not applied: Gentle Shell is applying a profile right now.'],
+    [() => refusedWith('unknown_profile'), 'it no longer exists on studio.'],
+    [() => refusedWith('profiles_unavailable', 'no owner'), '“work” wasn’t applied: no owner'],
+    [lostAnswer, 'it isn’t known whether this session uses “work”. Nothing was tried again.'],
+  ]) {
+    await t.test('page', async (t) => {
+      const phone = await profilesPage(t, { on: { apply_profile: reply } });
+      await phone.open('workdefault', 'Use in this session');
+      assert.ok(phone.status().includes(said), `${phone.status()} says ${said}`);
+      assert.equal(asksOf(phone.asked, 'apply_profile').length, 1);
+      assert.equal(textOf(phone.chip()), 'fable');
+    });
+  }
+});
+
+test('a Gentle Shell that can’t save lists and applies, and says to update it', async (t) => {
+  const phone = await profilesPage(t, { on: { save_profile: () => refusedWith('unsupported_method') } });
+  await phone.open('workdefault');
+  assert.match(textOf(phone.body()), /Update Gentle Shell on studio to edit its profiles from the phone\./);
+  for (const edits of ['All agents', 'Full delegation', 'Controlled Engineering']) assert.equal(phone.button(edits), undefined, edits);
+  assert.match(textOf(phone.body()), /Orchestratorclaude-opus-5-6 · high/);
+  assert.match(textOf(phone.body()), /Controlled Engineering is off/);
+  await phone.tap('Use in this session');
+  assert.equal(asksOf(phone.asked, 'apply_profile').length, 1);
+  assert.equal(saves(phone.asked).length, 0, 'asking whether it can writes nothing');
+});
+
+test('when the profiles can’t be read the sheet names the machine and says why', async (t) => {
+  const phone = await profilesPage(t, { on: { get_config: () => refusedWith('config_unavailable', 'no session') } });
+  await phone.open();
+  assert.equal(textOf(phone.body()), 'studio can’t show its profiles here: no sessionRead it again');
+});
+
+test('a machine with no profiles says so', async (t) => {
+  const none = await profilesPage(t, { profiles: {} });
+  await none.open();
+  assert.match(textOf(none.body()), /^No profiles on studio yet\./);
+});
+
+test('models or agents that can’t be read leave the ones the profile has', async (t) => {
+  await t.test('agents', async (t) => {
+    const phone = await profilesPage(t, { on: { list_agent_definitions: lostAnswer } });
+    await phone.open('workdefault');
+    assert.match(textOf(phone.body()), /studio’s agents couldn’t be read/);
+    assert.match(phone.says('Other agents'), /y · inherited effort/);
+  });
+  for (const models of [lostAnswer, () => answer({ success: false, error: 'no models' })]) {
+    await t.test('models', async (t) => {
+      const phone = await profilesPage(t, { models });
+      await phone.open('workdefault', 'Orchestrator');
+      assert.match(textOf(phone.body()), /studio’s models couldn’t be read, so only the ones in this profile are listed\./);
+      assert.deepEqual(shownRows(phone.body()), ['leave untouched', 'claude-opus-5-6', 'gpt-6.2-sol', 'y']);
+      await phone.tap('gpt-6.2-sol');
+      await phone.tap('Back to work');
+      await phone.tap('Save 1 change');
+      assert.equal(saves(phone.asked)[0].draft.config.orchestrator.model, SOL);
+    });
+  }
+});
+
+// A request held until `finish`, as one still in flight; `reply` answers it then.
+const held = (reply = () => null) => {
+  let finish;
+  const until = new Promise((resolve) => { finish = resolve; });
+  return { finish, answer: async (...args) => { await until; return reply(...args); } };
+};
+const settled = async () => { for (let i = 0; i < 6; i += 1) await settle(); };
+const heldSave = (reply) => {
+  const save = held(reply);
+  return { finish: save.finish, on: { save_profile: (params, shell) => (params.draft.config ? save.answer(params, shell) : null) } };
+};
+
+test('a save that ends after the sheet was opened again shows what was saved', async (t) => {
+  let finish;
+  const held = new Promise((resolve) => { finish = resolve; });
+  const env = await profilesPage(t, { on: { save_profile: async (params) => { if (params.draft.config) await held; } } });
+  await env.open('fable', 'Controlled Engineering');
+  const saving = env.button('Save 1 change').click(); // not awaited: its answer is held
   await settle();
-  assert.deepEqual(asked.filter(([method]) => method === 'apply_profile'), [['apply_profile', { profile: 'reviewer', mode: 'session' }]]);
-  assert.match(textOf(body()), /Using “reviewer” in this session\./);
+  await env.tap('Close');
+  await env.open();
+  finish();
+  await saving;
+  await settle();
+  assert.doesNotMatch(env.says('fable'), /unsaved/, 'the list says it is saved');
+  await env.tap('fable');
+  assert.equal(env.button('Controlled Engineering').getAttribute('aria-checked'), 'true', 'the saved version, not the one read before');
+});
+
+test('a save that ends while the sheet is being read again isn’t hidden by the older read', async (t) => {
+  const save = heldSave();
+  const read = held();
+  let reads = 0;
+  const phone = await profilesPage(t, { on: { ...save.on, get_config: async (params, shell) => {
+    const { active, profiles, workflow } = structuredClone({ active: shell.active, profiles: shell.profiles, workflow: shell.workflow });
+    reads += 1;
+    if (reads === 2) await read.answer();
+    return answer({ ok: true, data: { status: 'ok', value: { active, profiles, workflow } } });
+  } } });
+  await phone.open('work', 'Orchestrator', 'Astra', 'Back to work');
+  phone.button('Save 1 change').click();
+  await settle();
+  await phone.tap('Close');
+  await phone.open();
+  save.finish();
+  await settled();
+  read.finish();
+  await settled();
+  assert.match(phone.says('workdefault'), /gpt-6\.3-astra · high/);
+});
+
+test('Discard and Save leave the focus in the sheet', async (t) => {
+  const env = await profilesPage(t);
+  const focused = () => { for (let at = document.activeElement; at; at = at.parentNode) if (at === env.back()) return true; return false; };
+  await env.open('fable', 'Controlled Engineering');
+  for (const name of ['Discard', 'Save 1 change']) {
+    if (name !== 'Discard') await env.tap('Controlled Engineering');
+    env.button(name).focus();
+    await env.tap(name);
+    assert.ok(focused(), `after ${name}`);
+  }
+});
+
+test('applying, reading again and discarding a deleted profile leave the focus on the sheet’s title', async (t) => {
+  const phone = await profilesPage(t, { on: { save_profile: (params) => (params.draft.config ? lostAnswer() : null) } });
+  const press = async (name) => {
+    phone.button(name).focus();
+    await phone.tap(name);
+    assert.equal(document.activeElement?.tagName, 'H2', `after ${name}`);
+    assert.ok(phone.back().contains(document.activeElement), `after ${name}`);
+  };
+  await phone.open('work');
+  await press('Use in this session');
+  await phone.tap('Full delegation');
+  await phone.tap('Save 1 change');
+  await press('Read it again');
+  await phone.tap('Save 1 change');
+  delete phone.shell.profiles.work;
+  await press('Read it again');
+  await press('Discard');
+});
+
+test('an effort or Fast tapped after the profile was read again changes only itself', async (t) => {
+  for (const [pick, wanted] of [
+    [['low'], { model: SOL, thinking: 'low' }],
+    [['Fast'], { model: SOL, thinking: 'high', tier: 'fast' }],
+  ]) {
+    await t.test(pick[0], async (t) => {
+      const save = heldSave((params, shell) => {
+        shell.profiles.work = { ...shell.profiles.work, 'jd-fix-agent': { model: OPUS, thinking: 'xhigh' } };
+        return answer({ ok: true, data: { status: 'stale', notes: [] } });
+      });
+      const phone = await profilesPage(t, { on: save.on });
+      await phone.open('work', 'Orchestrator', 'Sol', 'Back to work');
+      phone.button('Save 1 change').click();
+      await settle();
+      await phone.tap('Orchestrator'); // its page is drawn before the answer
+      const drawn = phone.button(pick[0]);
+      save.finish();
+      await settled();
+      await drawn.click(); // even the button drawn before it
+      await phone.tap('Back to work');
+      const config = () => saves(phone.asked).at(-1).draft.config;
+      await phone.tap(textOf(byTag(phone.back(), 'BUTTON').find((b) => /^Save /.test(textOf(b)))));
+      assert.deepEqual(config()['jd-fix-agent'], { model: OPUS, thinking: 'xhigh' }, 'what changed elsewhere stays');
+      assert.deepEqual(config().orchestrator, wanted);
+    });
+  }
+});
+
+test('a job on screen shows the profile as it was read again', async (t) => {
+  const save = heldSave((params, shell) => {
+    shell.profiles.work = { ...shell.profiles.work, 'gentle-ai-explore': { model: SOL, thinking: 'low' } };
+    return answer({ ok: true, data: { status: 'stale', notes: [] } });
+  });
+  const phone = await profilesPage(t, { on: save.on });
+  await phone.open('work', 'Full delegation');
+  phone.button('Save 1 change').click();
+  await settle();
+  await phone.tap('Explore');
+  save.finish();
+  await settled();
+  assert.equal(phone.title(), 'Explore');
+  assert.equal(phone.button('low').getAttribute('aria-pressed'), 'true');
+  assert.equal(phone.button('Sol').getAttribute('aria-pressed'), 'true');
+  await phone.tap('Back to work');
+  assert.match(phone.status(), /^Not saved: “work” changed elsewhere/, 'and what came of the save is said on the way back');
+});
+
+test('a lost save that was written is said as saved when the sheet is opened again', async (t) => {
+  const phone = await profilesPage(t, { on: { save_profile: (params, shell) => {
+    if (!params.draft.config) return null;
+    shell.profiles.work = structuredClone(params.draft.config);
+    return lostAnswer();
+  } } });
+  await phone.open('work', 'Orchestrator', 'Astra', 'Back to work', 'Save 1 change', 'Close');
+  await phone.open('workdefaultunsaved');
+  assert.equal(phone.status(), '“work” already has your changes. There is nothing left to save.');
+  assert.ok(phone.button('Use in this session'));
+});
+
+test('edits opened again go on top of what is saved now, also where only what the phone doesn’t know changed', async (t) => {
+  const phone = await profilesPage(t);
+  await phone.open('work', 'Orchestrator', 'Astra', 'Back to work', 'Close');
+  phone.shell.profiles.work = structuredClone(phone.shell.profiles.work);
+  phone.shell.profiles.work['gentle-ai-worker'].later = { kept: 2 };
+  await phone.open('workdefaultunsaved');
+  assert.equal(phone.status(), 'The changes you hadn’t saved in “work” are back.');
+  await phone.tap('Save 1 change');
+  const [{ base, draft }] = saves(phone.asked);
+  assert.deepEqual([base.config['gentle-ai-worker'].later, draft.config['gentle-ai-worker'].later], [{ kept: 2 }, { kept: 2 }]);
+  assert.equal(draft.config.orchestrator.model, ASTRA);
+});
+
+test('a store that can’t be read is no empty store: it says so, keeps the edits and offers to read it again', async (t) => {
+  let status = 'ok';
+  const store = (params, shell) => (status === 'ok' ? null : answer({ ok: true, data: { store: 'profiles', status, layers: [] } }));
+  const phone = await profilesPage(t, { on: { get_config: store, save_profile: (params) => {
+    if (!params.draft.config) return null;
+    status = 'invalid';
+    return answer({ ok: true, data: { status: 'stale', notes: [] } });
+  } } });
+  await phone.open('work', 'Full delegation', 'Save 1 change');
+  assert.equal(phone.title(), 'work');
+  assert.match(phone.status(), /the latest version couldn’t be read\. Your changes are still here\..*Gentle Shell there can’t read its profiles file \(profiles\.json\)\./);
+  assert.ok(phone.button('Save 1 change'));
+  await phone.tap('Close');
+  await phone.open();
+  assert.match(textOf(phone.body()), /^studio can’t show its profiles here: Gentle Shell there can’t read its profiles file \(profiles\.json\)\./);
+  assert.doesNotMatch(textOf(phone.body()), /no longer exists|No profiles/);
+  assert.equal(phone.button('Discard'), undefined);
+  status = 'ok';
+  phone.button('Read it again').focus();
+  await phone.tap('Read it again');
+  assert.ok(phone.back().contains(document.activeElement));
+  await phone.tap('workdefaultunsaved');
+  assert.equal(phone.button('Full delegation').getAttribute('aria-pressed'), 'true');
+  assert.ok(phone.button('Save 1 change'));
+});
+
+test('a file with no profiles yet reads as none', async (t) => {
+  const phone = await profilesPage(t, { on: { get_config: () => answer({ ok: true, data: { store: 'profiles', status: 'missing' } }) } });
+  await phone.open();
+  assert.match(textOf(phone.body()), /^No profiles on studio yet\./);
+});
+
+test('an apply that asks for a confirmation wasn’t done, and says what it asks and where to answer', async (t) => {
+  const phone = await profilesPage(t, { on: { apply_profile: () => answer({ ok: true, data: { profile: 'work', mode: 'session', status: 'confirmation_required', confirmation: { title: 'Switch accounts?', message: 'It bills another plan.\nThis session restarts.', token: '9b07' } } }) } });
+  await phone.open('workdefault', 'Use in this session');
+  assert.deepEqual(byTag(ofClass(phone.back(), 'told')[0], 'P').map(textOf), [
+    '“work” wasn’t applied: Gentle Shell asks for a confirmation the phone can’t give. Confirm it on studio.',
+    'Switch accounts?', 'It bills another plan.', 'This session restarts.']);
+  assert.equal(asksOf(phone.asked, 'apply_profile').length, 1);
+  assert.ok(phone.asked.every(([, params]) => !('confirmation' in params)));
+  assert.equal(textOf(phone.chip()), 'fable');
+});
+
+test('leaving a profile while it is applied offers no second apply, and its outcome waits', async (t) => {
+  for (const leave of [['Back to profiles'], ['Close']]) {
+    await t.test(leave[0], async (t) => {
+      const apply = held(() => answer({ ok: true, data: { status: 'not_applied', notes: [{ level: 'warning', text: 'No sign-in.' }] } }));
+      const phone = await profilesPage(t, { on: { apply_profile: apply.answer } });
+      const open = async () => (leave[0] === 'Close' ? phone.open('workdefault') : phone.tap('workdefault'));
+      await phone.open('workdefault');
+      phone.button('Use in this session').click();
+      await settle();
+      await phone.tap(leave[0]);
+      await open();
+      assert.ok(phone.button('Applying…').hasAttribute('disabled'));
+      await phone.tap(leave[0]);
+      apply.finish();
+      await settled();
+      await open();
+      assert.match(phone.status(), /“work” wasn’t applied\.No sign-in\./);
+      assert.equal(asksOf(phone.asked, 'apply_profile').length, 1);
+      await phone.tap('Back to profiles');
+      await phone.tap('workdefault');
+      assert.equal(phone.status(), '', 'said once');
+    });
+  }
+});
+
+test('an apply is of its session: another one can still use the profile, and isn’t told about it', async (t) => {
+  const apply = held();
+  const phone = await profilesPage(t, { sessions: 2, on: { apply_profile: apply.answer } });
+  await phone.open('workdefault');
+  phone.button('Use in this session').click();
+  await settle();
+  await phone.tap('Close');
+  await phone.enter('s2');
+  await phone.open('workdefault');
+  assert.equal(phone.button('Use in this session').hasAttribute('disabled'), false);
+  apply.finish();
+  await settled();
+  assert.equal(phone.status(), '');
+  assert.ok(phone.button('Use in this session'), 'this session still uses its own');
+});
+
+test('what came of saving the default waits for whoever left before it ended', async (t) => {
+  const save = heldSave(() => answer({ ok: true, data: { status: 'saved', notes: [], confirmation: { title: 'Apply?', message: 'x', token: '9b07' } } }));
+  const phone = await profilesPage(t, { on: save.on });
+  await phone.open('work', 'Full delegation');
+  phone.button('Save 1 change').click();
+  await settle();
+  await phone.tap('Back to profiles');
+  save.finish();
+  await settled();
+  await phone.tap('workdefault');
+  assert.match(phone.status(), /^Saved “work”\. It is the default for new sessions/);
+});
+
+test('a profile’s name wraps beside the sheet’s buttons, however long', () => {
+  assert.match(rule('.sheet header h2'), /min-width: 0/);
+  assert.match(rule('.sheet header h2'), /overflow-wrap: anywhere/);
+  assert.match(rule('.part .notice span'), /overflow-wrap: anywhere/, 'and so does what is said of a deleted profile');
+});
+
+// A profile whose lost save is being read again: `finish` ends that read, taken
+// before anything that is saved meanwhile.
+async function readingAgain(t) {
+  const read = held();
+  let lost = true;
+  let reads = 0;
+  const phone = await profilesPage(t, { on: {
+    save_profile: (params) => {
+      if (!params.draft.config || !lost) return null;
+      lost = false;
+      return lostAnswer();
+    },
+    get_config: async (params, shell) => {
+      const value = structuredClone({ active: shell.active, profiles: shell.profiles, workflow: shell.workflow });
+      reads += 1;
+      if (reads === 2) await read.answer();
+      return answer({ ok: true, data: { status: 'ok', value } });
+    },
+  } });
+  await phone.open('work', 'Orchestrator', 'Astra', 'Back to work', 'Save 1 change');
+  phone.button('Read it again').click();
+  await settle();
+  return { ...phone, finish: async () => { read.finish(); await settled(); } };
+}
+
+test('a profile being read again waits to be saved or discarded, also in a sheet opened meanwhile', async (t) => {
+  const phone = await readingAgain(t);
+  const waits = () => ['Discard', 'Save 1 change'].map((name) => phone.button(name).hasAttribute('disabled'));
+  assert.deepEqual(waits(), [true, true]);
+  await phone.tap('Close');
+  await phone.open('workdefaultunsaved');
+  assert.deepEqual(waits(), [true, true]);
+  await phone.finish();
+  assert.deepEqual(waits(), [false, false]);
+  await phone.tap('Save 1 change');
+  assert.equal(phone.status(), 'Saved “work”.');
+});
+
+test('a profile being read again waits to be applied when its lost save was written', async (t) => {
+  const phone = await readingAgain(t);
+  phone.shell.profiles.work = saves(phone.asked)[0].draft.config;
+  await phone.tap('Close');
+  await phone.open('workdefaultunsaved', 'Back to profiles', 'workdefault');
+  assert.ok(phone.button('Use in this session').hasAttribute('disabled'));
+  await phone.finish();
+  assert.equal(phone.button('Use in this session').hasAttribute('disabled'), false);
+});
+
+test('a read older than another profile’s save doesn’t put its old values back', async (t) => {
+  const phone = await readingAgain(t);
+  await phone.tap('Back to profiles');
+  await phone.tap('fablesession');
+  for (const name of ['Orchestrator', 'Sol', 'Back to fable', 'Save 2 changes', 'Back to profiles']) await phone.tap(name);
+  assert.match(phone.says('fablesession'), /gpt-6\.2-sol · high/);
+  await phone.finish();
+  assert.match(phone.says('fablesession'), /gpt-6\.2-sol · high/);
+});
+
+test('an apply that ends after its session was left and entered again reaches the conversation on screen', async (t) => {
+  for (const [lang, reply, other] of [
+    ['en-x-apply', () => answer({ ok: true, data: { status: 'applied', notes: [] } })],
+    ['en-x-apply-lost', lostAnswer],
+    ['en-x-apply-other', () => answer({ ok: true, data: { status: 'applied', notes: [] } }), true],
+  ]) {
+    await t.test(lang, async (t) => {
+      const apply = held();
+      const bound = { s1: 'fable', s2: 'fable' };
+      const phone = await phoneViews(t, lang, async (path, request) => {
+        if (path === 'api/command') return answer({ success: true, data: { models: [] } });
+        const { method, params, session } = JSON.parse(request?.body || '{}');
+        if (method === 'get_config') return answer({ ok: true, data: { status: 'ok', value: { active: 'fable', profiles: { fable: {}, work: {} } } } });
+        if (method === 'get_profile_binding') return answer({ ok: true, data: { profile: bound[session] } });
+        if (method === 'apply_profile') {
+          await apply.answer();
+          bound[session] = params.profile;
+          return reply();
+        }
+        return answer({ ok: true, data: {} });
+      });
+      phone.sources[0].fire('machines', [studio(['s1', 's2'].map((id) => ({ id, state: 'idle', title: id, cwd: '/work/x' })))]);
+      const enter = async (session) => {
+        phone.go(`#/s/m/${session}`);
+        phone.sources.at(-1).fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [] });
+        await settled();
+      };
+      const chip = () => ofClass(phone.root, 'cbar')[0].childNodes.find((b) => /^Profiles/.test(b.getAttribute('aria-label')));
+      await enter('s1');
+      await chip().click();
+      await settled();
+      const press = async (name) => {
+        byTag(ofClass(phone.appEl, 'sheet-back')[0], 'BUTTON').find((b) => textOf(b).startsWith(name)).click();
+        await settled();
+      };
+      await press('work');
+      await press('Use in this session');
+      phone.go('#/');
+      await enter(other ? 's2' : 's1');
+      assert.equal(textOf(chip()), 'fable');
+      apply.finish();
+      await settled();
+      assert.equal(textOf(chip()), other ? 'fable' : 'work');
+    });
+  }
+});
+
+test('a profile read older than an apply doesn’t put the previous profile back on the chip', async (t) => {
+  const old = held();
+  let reads = 0;
+  let uses = 'fable';
+  const phone = await phoneViews(t, 'en-x-old-binding', async (path, request) => {
+    if (path === 'api/command') return answer({ success: true, data: { models: [] } });
+    const { method, params } = JSON.parse(request?.body || '{}');
+    if (method === 'get_config') return answer({ ok: true, data: { status: 'ok', value: { active: 'fable', profiles: { fable: {}, work: {} } } } });
+    if (method === 'get_profile_binding') {
+      const profile = uses;
+      reads += 1;
+      if (reads === 1) await old.answer(); // the snapshot's own read
+      return answer({ ok: true, data: { profile } });
+    }
+    if (method === 'apply_profile') {
+      uses = params.profile;
+      return answer({ ok: true, data: { status: 'applied', notes: [] } });
+    }
+    return answer({ ok: true, data: {} });
+  });
+  phone.sources[0].fire('machines', [studio([{ id: 's1', state: 'idle', title: 's1', cwd: '/work/x' }])]);
+  phone.go('#/s/m/s1');
+  phone.sources.at(-1).fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [] });
+  await settled();
+  const chip = () => ofClass(phone.root, 'cbar')[0].childNodes.find((b) => /^Profiles/.test(b.getAttribute('aria-label')));
+  await chip().click();
+  await settled();
+  for (const name of ['work', 'Use in this session']) {
+    byTag(ofClass(phone.appEl, 'sheet-back')[0], 'BUTTON').find((b) => textOf(b).startsWith(name)).click();
+    await settled();
+  }
+  assert.equal(textOf(chip()), 'work');
+  old.finish();
+  await settled();
+  assert.equal(textOf(chip()), 'work');
+});
+
+test('a save that ends in another session of the machine clears its unsaved mark', async (t) => {
+  const save = held();
+  const phone = await phoneViews(t, 'en-x-save-other', async (path, request) => {
+    if (path === 'api/command') return answer({ success: true, data: { models: [] } });
+    const { method, params } = JSON.parse(request?.body || '{}');
+    if (method === 'get_config') return answer({ ok: true, data: { status: 'ok', value: { active: 'fable', profiles: { fable: {} } } } });
+    if (method === 'get_profile_binding') return answer({ ok: true, data: { profile: 'fable' } });
+    if (method === 'list_agent_definitions') return answer({ ok: true, data: { agents: [] } });
+    if (method === 'save_profile' && params.draft.config) {
+      await save.answer();
+      return answer({ ok: true, data: { status: 'saved', notes: [] } });
+    }
+    return answer({ ok: true, data: {} });
+  });
+  phone.sources[0].fire('machines', [studio(['s1', 's2'].map((id) => ({ id, state: 'idle', title: id, cwd: '/work/x' })))]);
+  const enter = async (session) => {
+    phone.go(`#/s/m/${session}`);
+    phone.sources.at(-1).fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [] });
+    await settled();
+  };
+  const chip = () => ofClass(phone.root, 'cbar')[0].childNodes.find((b) => /^Profiles/.test(b.getAttribute('aria-label')));
+  await enter('s1');
+  const saved = chip().getAttribute('aria-label');
+  await chip().click();
+  await settled();
+  for (const name of ['fable', 'Controlled Engineering', 'Save 1 change']) {
+    byTag(ofClass(phone.appEl, 'sheet-back')[0], 'BUTTON').find((b) => textOf(b).startsWith(name)).click();
+    await settled();
+  }
+  phone.go('#/');
+  await enter('s2');
+  assert.notEqual(chip().getAttribute('aria-label'), saved, 'still to be saved');
+  save.finish();
+  await settled();
+  assert.equal(chip().getAttribute('aria-label'), saved);
+});
+
+test('while searching or with a maker chosen the groups can’t be folded, and offer no toggle', async (t) => {
+  const phone = await profilesPage(t, { profiles: Object.fromEntries(['solo', ...Array.from({ length: 9 }, (_, i) => `bench-${i + 1}`)].map((name) => [name, { orchestrator: { model: name === 'solo' ? OPUS : ASTRA } }])), active: 'solo', binding: { kind: 'explicit', profile: 'solo' } });
+  await phone.open();
+  const heads = () => ofClass(phone.body(), 'shead').map((head) => [head.tagName, textOf(head), head.getAttribute('aria-expanded')]);
+  assert.deepEqual(heads(), [['BUTTON', 'bench9', 'false']]);
+  const field = searchField(phone.body());
+  field.value = 'bench';
+  await field.fire('input');
+  assert.deepEqual(heads(), [['H3', 'bench9', null]]);
+  field.value = '';
+  await field.fire('input');
+  await phone.tap('OpenAI 9');
+  assert.deepEqual(heads(), [['H3', 'bench9', null]]);
+  await phone.tap('OpenAI 9');
+  assert.deepEqual(heads(), [['BUTTON', 'bench9', 'false']]);
 });
 
 // The stylesheet.

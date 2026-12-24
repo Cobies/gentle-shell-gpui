@@ -172,6 +172,7 @@ while IFS= read -r line; do
     *'"type":"agentstray"'*) printf '{"type":"extension_ui_request","id":"e","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"kind\\":\\"event\\",\\"event\\":\\"agents_update\\",\\"data\\":{\\"agents\\":[{\\"id\\":\\"a1\\",\\"status\\":\\"cancelled\\"}]}}"]}\n' ;;
     *'"type":"jobend"'*) printf '{"type":"tool_execution_end","result":{"details":{"gentleJobs":{"jobId":"j1","status":"completed"}}}}\n' ;;
     *gentle:desktop*)
+      case "$line" in *save_profile*) printf '%s\n' "$line" >> desktop-saves ;; esac
       request=$(printf '%s' "$line" | sed -n 's/.*\\"requestId\\":\\"\([^\\]*\)\\".*/\1/p')
       printf '{"type":"extension_ui_request","id":"d","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"requestId\\":\\"%s\\",\\"ok\\":true,\\"data\\":{\\"jobs\\":[]}}"]}\n' "$request" ;;
     *gentle-ui:event*)
@@ -7644,6 +7645,17 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
         (&json!(true), &json!([]))
     );
     assert_eq!(desktop("set_config", json!({})).0, 403);
+    // A profile's edits reach it; an approval of the global routing doesn't.
+    let edits = json!({"profile": "deep", "draft": {"config": {"worker": {"thinking": "low"}}},
+        "base": {"config": {}}});
+    let (status, saved) = desktop("save_profile", edits.clone());
+    assert_eq!((status, &saved["ok"]), (200, &json!(true)), "{saved}");
+    let mut approved = edits;
+    approved["confirmation"] = json!("9b07");
+    assert_eq!(desktop("save_profile", approved).0, 403);
+    let saves = std::fs::read_to_string(Path::new(project).join("desktop-saves")).unwrap();
+    assert_eq!(saves.lines().count(), 1, "{saves}");
+    assert!(saves.contains("thinking"), "{saves}");
 
     // Notifications: the key to subscribe with, a subscription kept and
     // dropped, and a yes/no question approved from a notification.
