@@ -103,6 +103,13 @@ pub fn resolve_homes() -> Homes {
     {
         return homes;
     }
+    this_computer_homes()
+}
+
+/// This computer's own homes, also while the app reads a backend's: an
+/// agent started here keeps its credentials here. Cached like
+/// [`resolve_homes`].
+pub fn this_computer_homes() -> Homes {
     memo_by_stamp(&HOMES, &launcher_config_path(), resolve_homes_uncached)
 }
 
@@ -690,6 +697,19 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::time::{Duration, SystemTime};
+
+    /// Agents of this computer still open after the saved backend moves to a
+    /// WSL distro sign in with this computer's credentials, not the distro's.
+    #[test]
+    fn this_computers_homes_are_its_own_while_a_backends_are_read() {
+        let backend = backend_homes(PathBuf::from("distro/.pi/agent"));
+        use_backend_homes(Some(backend.clone()));
+        let (read, own) = (resolve_homes(), this_computer_homes());
+        use_backend_homes(None);
+        assert_eq!(read, backend);
+        assert_ne!(own, backend);
+        assert_eq!(own, resolve_homes());
+    }
 
     #[test]
     fn standalone_config_is_adopted_once_without_overwriting() {
