@@ -1128,7 +1128,7 @@ function profilesSheet({ machine, session, ask, readModels, readProfile, applied
 // ---------------------------------------------------------------------------
 // Router
 
-let view = null; // the current screen: {machines?, revive?, streamDown?, leave?}, and a conversation's {session, usesProfile, readProfile}
+let view = null; // the current screen: {machines?, revive?, streamDown?, leave?}, and a conversation's {machine, session, usesProfile, readProfile, drawBar}
 let firstRoute = true;
 
 // The hash's path segments; a malformed escape leads to the inbox.
@@ -4299,7 +4299,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   // The profile this session uses, never the default for new ones. One that
   // can't be read keeps the last known.
   async function readProfile() {
-    const binding = await ask('get_profile_binding').catch(() => null);
+    const binding = await latest(() => ask('get_profile_binding').catch(() => null));
     if (binding) bar.profile = binding.profile || null;
     drawBar();
     return bar.profile;
@@ -4411,16 +4411,18 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
   }
 
   function showProfiles() {
-    // This session may have been left and entered again meanwhile.
-    const onScreen = () => (view?.session === key(machineId, sessionId) ? view : { usesProfile, readProfile });
+    // This session may have been left meanwhile, and entered again; its unsaved
+    // edits show in every session of the machine.
+    const onScreen = (its) => (its ? view : { usesProfile, readProfile, drawBar });
+    const again = () => onScreen(view?.session === key(machineId, sessionId));
     profilesSheet({
       machine: meta().machine || { id: machineId },
       session: sessionId,
       ask,
       readModels: async () => (await command({ type: 'get_available_models' })).data.models,
-      readProfile: () => onScreen().readProfile(),
-      applied: (name) => onScreen().usesProfile(name),
-      edited: drawBar,
+      readProfile: () => again().readProfile(),
+      applied: (name) => again().usesProfile(name),
+      edited: () => onScreen(view?.machine === machineId).drawBar(),
       // The bar drew its chips again meanwhile.
       closed: () => profileChip?.focus(),
     });
@@ -4631,9 +4633,11 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     },
     revive: () => live.revive(),
     streamDown: () => !c.linked,
+    machine: machineId,
     session: key(machineId, sessionId),
     usesProfile,
     readProfile,
+    drawBar,
     leave() {
       left = true;
       // Not the text on its way: it comes back only if it is refused.

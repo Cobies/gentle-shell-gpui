@@ -6826,6 +6826,80 @@ test('an apply that ends after its session was left and entered again reaches th
   }
 });
 
+test('a profile read older than an apply doesn’t put the previous profile back on the chip', async (t) => {
+  const old = held();
+  let reads = 0;
+  let uses = 'fable';
+  const phone = await phoneViews(t, 'en-x-old-binding', async (path, request) => {
+    if (path === 'api/command') return answer({ success: true, data: { models: [] } });
+    const { method, params } = JSON.parse(request?.body || '{}');
+    if (method === 'get_config') return answer({ ok: true, data: { status: 'ok', value: { active: 'fable', profiles: { fable: {}, work: {} } } } });
+    if (method === 'get_profile_binding') {
+      const profile = uses;
+      reads += 1;
+      if (reads === 1) await old.answer(); // the snapshot's own read
+      return answer({ ok: true, data: { profile } });
+    }
+    if (method === 'apply_profile') {
+      uses = params.profile;
+      return answer({ ok: true, data: { status: 'applied', notes: [] } });
+    }
+    return answer({ ok: true, data: {} });
+  });
+  phone.sources[0].fire('machines', [studio([{ id: 's1', state: 'idle', title: 's1', cwd: '/work/x' }])]);
+  phone.go('#/s/m/s1');
+  phone.sources.at(-1).fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [] });
+  await settled();
+  const chip = () => ofClass(phone.root, 'cbar')[0].childNodes.find((b) => /^Profiles/.test(b.getAttribute('aria-label')));
+  await chip().click();
+  await settled();
+  for (const name of ['work', 'Use in this session']) {
+    byTag(ofClass(phone.appEl, 'sheet-back')[0], 'BUTTON').find((b) => textOf(b).startsWith(name)).click();
+    await settled();
+  }
+  assert.equal(textOf(chip()), 'work');
+  old.finish();
+  await settled();
+  assert.equal(textOf(chip()), 'work');
+});
+
+test('a save that ends in another session of the machine clears its unsaved mark', async (t) => {
+  const save = held();
+  const phone = await phoneViews(t, 'en-x-save-other', async (path, request) => {
+    if (path === 'api/command') return answer({ success: true, data: { models: [] } });
+    const { method, params } = JSON.parse(request?.body || '{}');
+    if (method === 'get_config') return answer({ ok: true, data: { status: 'ok', value: { active: 'fable', profiles: { fable: {} } } } });
+    if (method === 'get_profile_binding') return answer({ ok: true, data: { profile: 'fable' } });
+    if (method === 'list_agent_definitions') return answer({ ok: true, data: { agents: [] } });
+    if (method === 'save_profile' && params.draft.config) {
+      await save.answer();
+      return answer({ ok: true, data: { status: 'saved', notes: [] } });
+    }
+    return answer({ ok: true, data: {} });
+  });
+  phone.sources[0].fire('machines', [studio(['s1', 's2'].map((id) => ({ id, state: 'idle', title: id, cwd: '/work/x' })))]);
+  const enter = async (session) => {
+    phone.go(`#/s/m/${session}`);
+    phone.sources.at(-1).fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [] });
+    await settled();
+  };
+  const chip = () => ofClass(phone.root, 'cbar')[0].childNodes.find((b) => /^Profiles/.test(b.getAttribute('aria-label')));
+  await enter('s1');
+  const saved = chip().getAttribute('aria-label');
+  await chip().click();
+  await settled();
+  for (const name of ['fable', 'Controlled Engineering', 'Save 1 change']) {
+    byTag(ofClass(phone.appEl, 'sheet-back')[0], 'BUTTON').find((b) => textOf(b).startsWith(name)).click();
+    await settled();
+  }
+  phone.go('#/');
+  await enter('s2');
+  assert.notEqual(chip().getAttribute('aria-label'), saved, 'still to be saved');
+  save.finish();
+  await settled();
+  assert.equal(chip().getAttribute('aria-label'), saved);
+});
+
 test('while searching or with a maker chosen the groups can’t be folded, and offer no toggle', async (t) => {
   const phone = await profilesPage(t, { profiles: Object.fromEntries(['solo', ...Array.from({ length: 9 }, (_, i) => `bench-${i + 1}`)].map((name) => [name, { orchestrator: { model: name === 'solo' ? OPUS : ASTRA } }])), active: 'solo', binding: { kind: 'explicit', profile: 'solo' } });
   await phone.open();
