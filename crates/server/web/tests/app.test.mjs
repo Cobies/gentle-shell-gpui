@@ -5494,6 +5494,11 @@ test('a tap on transcript text dismisses the composer without disturbing selecti
   assert.equal(document.activeElement, null, 'plain text');
 });
 
+test('the composer’s field keeps the height set as it grows; alone in its row it fills the width', () => {
+  assert.match(rule('.box textarea'), /flex: none/);
+  assert.match(rule('html.tight .composer textarea'), /flex: 1/);
+});
+
 test('one action in the composer: Stop while the agent works and nothing is typed, Send otherwise', async (t) => {
   const { root, stream } = conversationOf(t, { id: 's1', state: 'working', title: 'Busy', cwd: '/work/x' });
   stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });

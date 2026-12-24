@@ -93,7 +93,7 @@ html.short .queued:empty { padding-bottom: 0 }
    images, the queue and the stop error come back when the field is left. */
 html.tight .composer { padding-top: 2px; padding-bottom: 2px }
 html.tight .composer .box { flex-direction: row; align-items: center }
-html.tight .composer textarea { max-height: 44px; padding: 10px var(--inset) }
+html.tight .composer textarea { flex: 1; max-height: 44px; padding: 10px var(--inset) }
 html.tight .composer .ft { flex: none; padding: 2px }
 html.tight .queued, html.tight .stopwrap, html.tight .composer .thumbs, html.tight .composer .attach, html.tight .composer .cbar, html.tight .composer .more { display: none }
 /* At that size the transcript's own vertical padding (6 + 12 px) would push
@@ -624,7 +624,8 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 /* The box: the message on top, then attach, the bar of options and the one action. */
 .box { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--panel-radius) }
 .box:focus-within { outline: 2px solid var(--petal); outline-offset: -1px }
-.box textarea { flex: 1; min-width: 0; background: none; border: 0; resize: none; min-height: 44px; max-height: 9.5rem; padding: var(--inset) var(--inset) 0; color: var(--fg); font-size: var(--title-size); line-height: 1.5; outline: 0 }
+/* `flex: 1` in this column would ignore the height the composer sets as it grows. */
+.box textarea { flex: none; min-width: 0; background: none; border: 0; resize: none; min-height: 44px; max-height: 9.5rem; padding: var(--inset) var(--inset) 0; color: var(--fg); font-size: var(--title-size); line-height: 1.5; outline: 0 }
 .box textarea::placeholder { color: var(--muted) }
 .box textarea:disabled { cursor: not-allowed }
 .box .ft { display: flex; align-items: center; padding: 0 4px 4px 0; min-width: 0 }
