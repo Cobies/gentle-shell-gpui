@@ -83,11 +83,12 @@ fn safe_name(name: &str) -> String {
         .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
         .collect();
     // Windows drops them, and the path would name another file.
-    let fitted = |name: &str| {
-        let name = shortened(name);
+    let trimmed = |name: &str| {
         name.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
             .to_string()
     };
+    // Before cutting, to see its extension; and after, for what the cut left.
+    let fitted = |name: &str| trimmed(&shortened(&trimmed(name)));
     let name = fitted(&name);
     if name.is_empty() {
         "file".into()
@@ -207,6 +208,8 @@ mod tests {
         ] {
             assert_eq!(safe_name(given), kept, "{given:?}");
         }
+        let long = safe_name(&format!("{}.pdf.", "a".repeat(97)));
+        assert!(long.ends_with("a.pdf"), "{long}");
     }
 
     #[test]

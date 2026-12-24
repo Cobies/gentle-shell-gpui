@@ -3306,24 +3306,30 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
     drawChrome();
     const sent = images.slice();
     sending = files.slice();
+    drawThumbs();
     try {
-      for (const file of sending) file.path ??= await saveFile(file);
-      // Asked once they are saved: the turn may have ended, or begun, while
-      // they were, and after leaving the screen only the Inbox knows.
-      const steer = left ? meta().session?.state === 'working' : isWorking();
-      const cmd = { type: steer ? 'steer' : 'prompt', message: sending.length ? withFiles(text, sending.map(({ path }) => path)) : text };
-      if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
-      await command(cmd);
-      if (steer && sent.length) c.queuedPhotos = true;
+      for (const file of sending) if (files.includes(file)) file.path ??= await saveFile(file);
+      sending = sending.filter((file) => files.includes(file)); // one may have been removed meanwhile
+      if (text || sent.length || sending.length) {
+        // Asked once they are saved: the turn may have ended, or begun, while
+        // they were.
+        const steer = !left && isWorking();
+        const cmd = { type: steer ? 'steer' : 'prompt', message: sending.length ? withFiles(text, sending.map(({ path }) => path)) : text };
+        // Nobody tells a page that left whether a turn runs: Pi decides.
+        if (left) cmd.streamingBehavior = 'steer';
+        if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
+        await command(cmd);
+        if (steer && sent.length) c.queuedPhotos = true;
+      }
       if (input.value.trim() === text) input.value = '';
       images.splice(0, images.length, ...images.filter((x) => !sent.includes(x)));
       files.splice(0, files.length, ...files.filter((x) => !sending.includes(x)));
-      drawThumbs();
       grow();
     } catch (error) {
       sendError.textContent = error.message;
     }
     sending = [];
+    drawThumbs();
     c.sending = false;
     drawChrome();
   }
@@ -3584,6 +3590,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
 
   // An image travels in the message; any other file is saved on Send.
   async function attach(picked) {
+    sendError.textContent = '';
     const problems = [];
     for (const blob of picked) {
       if (!IMAGE_TYPES.has(blob.type)) {
@@ -3598,7 +3605,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
         problems.push(error.message);
       }
     }
-    sendError.textContent = problems.join(' ');
+    if (problems.length) sendError.textContent = problems.join(' ');
     drawThumbs();
   }
 
@@ -3618,7 +3625,7 @@ export function conversation(machineId, sessionId, { backHref = '#/', backLabel 
         drawThumbs();
       } }, icon('x')))), ...files.map((file) => h('li', { class: 'doc' },
       icon('file'),
-      h('span', { class: 'dn' }, h('b', { title: file.name }, file.name), h('span', {}, sizeText(file.size))),
+      h('span', { class: 'dn' }, h('b', { title: file.name }, file.name), h('span', {}, sending.includes(file) ? ui('file_sending') : sizeText(file.size))),
       h('button', { class: 'x', type: 'button', 'aria-label': ui('file_remove', { name: file.name }), onclick: () => {
         files.splice(files.indexOf(file), 1);
         drawThumbs();

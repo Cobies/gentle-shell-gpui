@@ -7401,7 +7401,7 @@ test('files attached while a send is on its way stay for the next message, with 
   assert.deepEqual(attached(), ['b.mov10.0 MB']);
 });
 
-test('leaving the screen while its files are saved still sends the message, as the Inbox says the session is', async (t) => {
+test('leaving the screen while its files are saved still sends the message, steering a turn that runs', async (t) => {
   let saved;
   const { attach, submit, sent, view } = await filesOf(t, {
     working: true,
@@ -7414,7 +7414,57 @@ test('leaving the screen while its files are saved still sends the message, as t
   view.leave();
   saved();
   await sending;
-  assert.deepEqual(sent.at(-1), { type: 'prompt', message: 'one\n\nAttached files:\n- /up/a.mov' });
+  // Nobody tells a page that left whether a turn runs: Pi decides.
+  assert.deepEqual(sent.at(-1), { type: 'prompt', streamingBehavior: 'steer', message: 'one\n\nAttached files:\n- /up/a.mov' });
+});
+
+test('a file removed while the message is on its way is not in it, and those left say they are being sent', async (t) => {
+  const waiting = [];
+  const { root, attach, submit, attached, sent } = await filesOf(t, {
+    save: (x) => new Promise((resolve) => { waiting.push(() => resolve(answer({ success: true, data: { path: `/up/${x.name}` } }))); }),
+  });
+  await attach(doc('a.pdf'), doc('b.pdf'), doc('c.pdf'));
+  const sending = submit('look');
+  await settle();
+  assert.deepEqual(attached(), ['a.pdfSending…', 'b.pdfSending…', 'c.pdfSending…']);
+  await buttonNamed(root, 'Remove a.pdf').click();
+  await buttonNamed(root, 'Remove b.pdf').click();
+  waiting.shift()();
+  await settle();
+  waiting.shift()();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.map((x) => x.name || x.message), ['a.pdf', 'c.pdf', 'look\n\nAttached files:\n- /up/c.pdf']);
+});
+
+test('a message left with nothing once its files are removed is not sent', async (t) => {
+  let saved;
+  const { root, attach, submit, sent } = await filesOf(t, { save: () => new Promise((resolve) => { saved = () => resolve(answer({ success: true, data: { path: '/up/a' } })); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('');
+  await settle();
+  await buttonNamed(root, 'Remove a.pdf').click();
+  saved();
+  await sending;
+  await settle();
+  assert.deepEqual(sent.map((x) => x.type), ['save_file']);
+});
+
+test('attaching more while a send fails keeps the reason it failed', async (t) => {
+  let fail;
+  const { attach, submit, error } = await filesOf(t, { save: () => new Promise((resolve) => { fail = () => resolve(refusal('the disk is full')); }) });
+  await attach(doc('a.pdf'));
+  const sending = submit('look');
+  await settle();
+  let read;
+  globalThis.FileReader = class { readAsDataURL() { this.result = 'data:image/png;base64,AA=='; read = () => this.onload(); } };
+  await attach({ name: 'p.png', type: 'image/png', size: 8 });
+  fail();
+  await sending;
+  await settle();
+  read();
+  await settle();
+  assert.equal(error(), 'the disk is full');
 });
 
 test('the files of a send that failed and those added meanwhile are not sent together past 15 MB', async (t) => {
