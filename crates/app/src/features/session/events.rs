@@ -30,7 +30,7 @@ impl SessionView {
     /// Apply a batch of backend messages in order, then sync the view and
     /// repaint at once (tests feed batches this way).
     #[cfg(test)]
-    pub(super) fn handle_batch(
+    pub(crate) fn handle_batch(
         &mut self,
         batch: impl IntoIterator<Item = Incoming>,
         window: &mut Window,
@@ -85,6 +85,7 @@ impl SessionView {
             }
             Incoming::Exited(code) => {
                 self.backend.status = BackendStatus::Exited(code);
+                self.identity.backend_gone();
                 self.usage.compacting = false;
                 self.transcript.interrupt();
                 self.extension.dialogs.clear();
@@ -269,6 +270,7 @@ impl SessionView {
             self.refresh_stats(cx);
             // A stopped turn needs no alert: the user just stopped it.
             if event["aborted"] != true {
+                self.identity.finished();
                 cx.emit(SessionEvent::Activity);
                 let active = window.is_window_active();
                 crate::features::alerts::fire(
@@ -297,18 +299,21 @@ impl SessionView {
         if request.method.is_dialog() {
             if let Some(timeout) = request.timeout {
                 let id = request.id.clone();
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(timeout))
                         .await;
-                    let _ = this.update(cx, |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let front = this.extension.dialogs.front().is_some_and(|d| d.id == id);
                         let open = this.extension.dialogs.len();
                         this.extension.dialogs.retain(|d| d.id != id);
+                        let expired = this.extension.dialogs.len() < open;
                         // Unanswered: Pi resolved it, and the devices hear so.
-                        if this.extension.dialogs.len() < open
-                            && let Some(link) = this.link()
-                        {
+                        if expired && let Some(link) = this.link() {
                             link.expire_ui(&id);
+                        }
+                        if front && expired {
+                            this.prepare_dialog(window, cx);
                         }
                         this.sync_chrome(cx);
                         cx.notify();
