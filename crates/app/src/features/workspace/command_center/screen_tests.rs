@@ -23,6 +23,7 @@ mod profile;
 mod question;
 mod refused;
 mod reopened;
+mod sessions;
 mod subagents;
 mod there;
 mod to_do;

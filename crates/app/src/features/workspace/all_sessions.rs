@@ -1,7 +1,8 @@
-//! Every session the app knows, in one list: what the Command center counts,
-//! orders and maps, and how each one opens.
+//! Every session the Command center knows, in one list: those of the active
+//! named session's workspaces, built or not, and those the servers list with
+//! no tab; what it counts, orders and maps, and how each one opens.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use gentle_core::command_center::{SessionEntry, SessionState, Site, session_state, tell_apart};
 use gentle_core::remote_machines::{THIS_MACHINE, Tone};
@@ -44,30 +45,35 @@ enum Found<'a> {
 }
 
 impl Workspace {
-    /// Every session the app knows, each one once: those of the agent tabs,
-    /// built or not, in every workspace, then those the servers of this
-    /// computer and of the other machines list and no tab has. A machine that
+    /// Every session the Command center knows, each one once: those of the
+    /// agent tabs, built or not, in every workspace of the active session,
+    /// then those the servers of this computer and of the other machines list
+    /// and no tab of any session holds. A machine that
     /// is this computer under another address is this computer. A built
     /// one's state is its session's, unless its tab doesn't follow it
     /// ([`listed_works`]), and any other's what its server listed.
     /// Those of a machine out of reach stay, [`SessionState::Unopened`]: what
     /// they do isn't known. One that closed on its machine is none, though its
     /// tab is still open here.
-    /// With them, the open workspaces in their order. Machines and workspaces
-    /// called the same say what tells them apart.
+    /// With them, the open workspaces of the active session in their order.
+    /// Machines and workspaces called the same say what tells them apart.
     /// Reading them starts, wakes and asks nothing.
     pub(super) fn all_sessions(&self, cx: &App) -> (Vec<SessionEntry<SessionKey>>, Vec<Site>) {
         let found = self.find_sessions(cx).into_iter();
         let mut sessions: Vec<_> = found
             .filter_map(|session| self.session_entry(session, cx))
             .collect();
-        let mut spaces: Vec<_> = self.spaces.iter().map(space_site).collect();
+        let visible = self.visible_space_indexes();
+        let mut spaces: Vec<_> = visible
+            .iter()
+            .map(|&index| space_site(&self.spaces[index]))
+            .collect();
         tell_apart(&mut sessions, &mut spaces);
         (sessions, spaces)
     }
 
-    /// How many sessions wait for the user, wherever they run. Every redraw
-    /// asks, so it reads only their states.
+    /// How many sessions of the active session wait for the user, wherever
+    /// they run. Every redraw asks, so it reads only their states.
     pub(super) fn sessions_needing_you(&self, cx: &App) -> usize {
         let found = self.find_sessions(cx).into_iter();
         found
@@ -130,7 +136,12 @@ impl Workspace {
             }
             found.push(session);
         };
-        for space in &self.spaces {
+        let visible = self.visible_space_indexes();
+        // The server sessions a tab of another session holds: none is
+        // detached.
+        let mut elsewhere: HashSet<(String, String)> = HashSet::new();
+        for (index, space) in self.spaces.iter().enumerate() {
+            let shown = visible.contains(&index);
             for tab in &space.tabs {
                 match &tab.state {
                     TabState::Built { tree, .. } => {
@@ -154,6 +165,10 @@ impl Workspace {
                             });
                             let at = served.or(follows);
                             let at = at.map(|(machine, id)| (machine.to_owned(), id.to_owned()));
+                            if !shown {
+                                elsewhere.extend(at);
+                                continue;
+                            }
                             add(at, Found::Built { id, agent, space });
                         }
                     }
@@ -163,6 +178,10 @@ impl Workspace {
                                 continue;
                             }
                             let at = pane.served.clone().map(|id| (THIS_MACHINE.into(), id));
+                            if !shown {
+                                elsewhere.extend(at);
+                                continue;
+                            }
                             let tab = tab.id;
                             let saved = Found::Saved {
                                 tab,
@@ -185,6 +204,10 @@ impl Workspace {
         for machine in here.into_iter().chain(others) {
             for info in &machine.sessions {
                 let at = (machine_key(machine).to_owned(), info.id.clone());
+                // Another session's tab has it: it is none, not detached.
+                if elsewhere.contains(&at) {
+                    continue;
+                }
                 add(Some(at), Found::Detached { machine, info });
             }
         }
@@ -682,6 +705,51 @@ pub(super) mod tests {
             assert_eq!(found.len(), 7, "still once");
             assert!(matches!(found[0].key, SessionKey::Pane(_)));
             assert_eq!(ws.sessions_needing_you(cx), 2);
+        });
+    }
+
+    /// The workspaces and sessions of the active named session only: another
+    /// session's tab is none, and neither is the server session it holds.
+    #[gpui_kit::test]
+    fn only_the_active_sessions_workspaces_and_sessions_count(cx: &mut TestAppContext) {
+        let (workspace, mut cx, _) = launched(cx);
+        let inside = temp();
+        let _served = serve(
+            vec![listed("three", Activity::Waiting, Some(&inside))],
+            Vec::new(),
+            &mut cx,
+        );
+        act(&workspace, &mut cx, |ws, _, cx| {
+            change_saved(ws, 21, |pane| pane.served = Some("three".into()));
+            ws.spaces[1].session = "work".into();
+            ws.sessions = vec!["default".into(), "work".into()];
+            cx.notify();
+        });
+        workspace.read_with(&cx, |ws, cx| {
+            let (sessions, spaces) = ws.all_sessions(cx);
+            let names: Vec<_> = spaces.iter().map(|space| space.name.clone()).collect();
+            assert_eq!(names, ["A"]);
+            let keys: Vec<_> = sessions.iter().map(|entry| entry.key.clone()).collect();
+            assert_eq!(
+                keys,
+                [
+                    SessionKey::Saved { tab: 11, leaf: 0 },
+                    SessionKey::Saved { tab: 12, leaf: 0 },
+                ]
+            );
+            assert_eq!(ws.sessions_needing_you(cx), 0);
+        });
+        // In its own session, the served tab is the session, not one detached.
+        act(&workspace, &mut cx, |ws, window, cx| {
+            ws.switch_session("work", window, cx).unwrap();
+        });
+        workspace.read_with(&cx, |ws, cx| {
+            let (sessions, spaces) = ws.all_sessions(cx);
+            let names: Vec<_> = spaces.iter().map(|space| space.name.clone()).collect();
+            assert_eq!(names, ["B"]);
+            assert_eq!(sessions.len(), 1, "its tab, not one detached");
+            assert!(matches!(&sessions[0].key, SessionKey::Pane(_)));
+            assert_eq!(sessions[0].workspace.name, "B");
         });
     }
 

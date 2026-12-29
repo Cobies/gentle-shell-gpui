@@ -774,6 +774,13 @@ impl Workspace {
             return;
         };
         let (sessions, spaces) = self.all_sessions(cx);
+        // `spaces` are only the active session's workspaces: the shown one is
+        // where it is among them, or none when it is not there.
+        let shown = self
+            .visible_space_indexes()
+            .iter()
+            .position(|&index| index == self.current)
+            .unwrap_or(spaces.len());
         let agents = sessions.iter().filter_map(|entry| match entry.key {
             SessionKey::Pane(id) => Some((entry.key.clone(), self.pane_agent(id, cx)?.downgrade())),
             _ => None,
@@ -847,7 +854,7 @@ impl Workspace {
                 }
             }
             view.shared_tabs = shared_tabs;
-            let spaces = (spaces, self.current);
+            let spaces = (spaces, shown);
             view.sync(sessions, agents, served, spaces, others, cx)
         });
     }
