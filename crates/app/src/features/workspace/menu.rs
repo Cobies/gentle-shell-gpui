@@ -518,7 +518,8 @@ impl Workspace {
         .into_iter()
         .map(|local| {
             let index = visible[local];
-            (index, self.spaces[index].name.clone())
+            let name = self.spaces[index].name.clone();
+            (index, name, self.workspace_selected(index))
         })
         .collect();
         let selected = self.selected_machine.clone();
@@ -579,16 +580,14 @@ impl Workspace {
             "workspace-selector",
             position,
             move |mut menu, _, cx| {
-                for (index, name) in names {
+                for (index, name, chosen) in names {
                     let weak = workspace.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name)
-                            .checked(index == current && selected.is_none())
-                            .on_click(move |_, window, cx| {
-                                let _ = weak
-                                    .update(cx, |ws, cx| ws.switch_workspace(index, window, cx));
-                            }),
-                    );
+                    menu = menu.item(PopupMenuItem::new(name).checked(chosen).on_click(
+                        move |_, window, cx| {
+                            let _ =
+                                weak.update(cx, |ws, cx| ws.switch_workspace(index, window, cx));
+                        },
+                    ));
                 }
                 let weak = workspace.clone();
                 menu = menu.item(
