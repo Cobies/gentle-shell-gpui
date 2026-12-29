@@ -9,6 +9,7 @@ use pi_rpc::remote::{Connection, SNAPSHOT, Stream, intercom, plain};
 
 use super::super::super::SessionKey;
 use super::super::super::all_sessions::tests::{Served, listed, opened, serve};
+use super::super::super::render::SESSIONS_BAR_HEIGHT;
 use super::*;
 use crate::features::remote;
 
@@ -1432,8 +1433,11 @@ fn a_note_stays_under_the_pointer(cx: &mut TestAppContext) {
     assert!(!home.shows(note));
     assert_eq!(home.frames(), 0);
 
-    // Over the map's rows, the wheel is still the map's.
-    home.cx.simulate_resize(size(px(1500.), px(330.)));
+    // Over the map's rows, the wheel is still the map's. The sessions bar
+    // takes its own height off the top, so the window asks for it as well to
+    // leave the command center the room this test measures.
+    home.cx
+        .simulate_resize(size(px(1500.), px(330. + SESSIONS_BAR_HEIGHT)));
     home.after(1000);
     home.writes("Again", "s2", "m2");
     home.after(1000);
@@ -1665,7 +1669,10 @@ fn in_one_column_a_note_is_over_its_card(cx: &mut TestAppContext) {
 fn the_panel_has_the_notes_that_fit(cx: &mut TestAppContext) {
     let mut home = Home::all(cx);
     home.cx.update(|_, cx| cx.set_reduce_motion(true));
-    home.cx.simulate_resize(size(px(1500.), px(480.)));
+    // The sessions bar takes its own height off the top, so the window asks
+    // for it as well to leave the panel the room this test measures.
+    home.cx
+        .simulate_resize(size(px(1500.), px(480. + SESSIONS_BAR_HEIGHT)));
     home.redraw();
     home.redraw();
     let hint = home.bounds("command-center-hint");
