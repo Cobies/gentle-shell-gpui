@@ -293,8 +293,8 @@ pub struct PaletteInput {
     pub workspaces: Vec<WorkspaceRow>,
     pub sessions: Vec<SessionRow>,
     /// Folders recently opened or closed as workspaces, most recent first,
-    /// without those open now.
-    pub recent: Vec<PathBuf>,
+    /// without those open now: listed once checked on disk.
+    pub recent: Task<Vec<PathBuf>>,
     /// The current workspace's root, for files and branches.
     pub root: PathBuf,
     pub category: Category,
@@ -409,6 +409,15 @@ impl PaletteView {
             });
         });
 
+        let recent = cx.spawn(async move |this, cx| {
+            let recent = input.recent.await;
+            let _ = this.update(cx, |this, cx| {
+                this.recent = recent;
+                this.refresh_rows(cx);
+                cx.notify();
+            });
+        });
+
         let mut this = Self {
             tabs: input.tabs,
             query,
@@ -417,7 +426,7 @@ impl PaletteView {
             commands,
             workspaces: input.workspaces,
             sessions: input.sessions,
-            recent: input.recent,
+            recent: Vec::new(),
             root: input.root,
             files: None,
             branches: None,
@@ -428,7 +437,7 @@ impl PaletteView {
             scroll: ScrollHandle::new(),
             switch_keys: switch_keys(cx),
             _subscriptions: vec![subscription],
-            _tasks: vec![files, branches],
+            _tasks: vec![files, branches, recent],
         };
         this.refresh_rows(cx);
         this
@@ -446,6 +455,18 @@ impl PaletteView {
             return;
         }
         cx.emit(PaletteEvent::Run(action.clone()));
+    }
+
+    /// The recent folders listed now, in order.
+    #[cfg(test)]
+    pub(crate) fn listed_folders(&self) -> Vec<PathBuf> {
+        let actions = self.rows.iter().map(|row| &row.action);
+        actions
+            .filter_map(|action| match action {
+                PaletteAction::OpenFolder(folder) => Some(folder.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn category(&self) -> Category {

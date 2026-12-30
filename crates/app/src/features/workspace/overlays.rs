@@ -68,7 +68,7 @@ impl Workspace {
             commands,
             workspaces,
             sessions,
-            recent: self.recent_folders_without_workspace(),
+            recent: self.recent_folders_without_workspace(cx),
             root: self.root(),
             category,
             tab_layout: self.tab_layout,
@@ -442,7 +442,7 @@ impl Workspace {
             return;
         }
         let dir = self.active_cwd(cx);
-        let recent = self.recent_folders();
+        let recent = self.recent_folders(cx);
         let backend = crate::features::backend::saved();
         let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx));
         let subscription = cx.subscribe_in(
@@ -1186,7 +1186,7 @@ impl Workspace {
                             .or_else(|| agent.launching_session().cloned())
                     };
                     file.map(|file| {
-                        let session = Some(session.clone());
+                        let session = Some(session.downgrade());
                         (SessionKey::Pane(*id), OpenTab { file, session })
                     })
                 }

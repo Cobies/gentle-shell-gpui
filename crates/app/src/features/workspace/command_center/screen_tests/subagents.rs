@@ -1,6 +1,7 @@
 //! S27: a subagent can be chosen, to know what it needs, what it was asked,
 //! what it did and what came of it, and to write about it to its session.
 
+use super::super::super::render::SESSIONS_BAR_HEIGHT;
 use super::*;
 
 impl Home {
@@ -343,7 +344,10 @@ fn a_long_list_of_subagents_shows_five(cx: &mut TestAppContext) {
 fn a_row_of_the_list_shows_its_subagent(cx: &mut TestAppContext) {
     for press in [None, Some("enter"), Some("space")] {
         let mut home = Home::new(cx);
-        home.cx.simulate_resize(size(px(1500.), px(500.)));
+        // The sessions bar takes its own height off the top, so the window asks
+        // for it as well to leave the panel the room this test measures.
+        home.cx
+            .simulate_resize(size(px(1500.), px(500. + SESSIONS_BAR_HEIGHT)));
         twelve(&mut home);
         home.target("command-center-target-2");
         home.redraw();

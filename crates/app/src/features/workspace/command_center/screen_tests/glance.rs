@@ -5,6 +5,7 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 
+use super::super::super::render::SESSIONS_BAR_HEIGHT;
 use super::*;
 
 impl Home {
@@ -244,7 +245,9 @@ fn eight_options_leave_the_rest_in_sight(cx: &mut TestAppContext) {
     let options = [&options[..], &["Type something."]].concat();
     home.ask(ONE, "o", select(&options));
     home.click("command-center-row-1");
-    home.resized(1900., 1000., 1.5);
+    // The sessions bar takes its own height off the top, so the window asks
+    // for it as well to leave the panel the room this test measures.
+    home.resized(1900., 1000. + SESSIONS_BAR_HEIGHT * 1.5, 1.5);
     let (screen, panel) = (
         home.bounds("command-center"),
         home.bounds("command-center-panel"),
