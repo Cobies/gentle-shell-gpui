@@ -388,6 +388,7 @@ impl ChangesView {
             // An error from the work tree shown before is not this one's.
             self.error = None;
             self.commit_submodule = None;
+            self.amend = false;
             if self.visible {
                 self.refresh(cx);
             }
@@ -441,6 +442,7 @@ impl ChangesView {
             });
             if !still_changed {
                 self.commit_submodule = None;
+                self.amend = false;
             }
         }
         self.repo = Some(repo);
@@ -1042,6 +1044,26 @@ impl ChangesView {
         self.commit(false, window, cx);
     }
 
+    /// Switch the commit box to another repository: an amend or a message
+    /// written for the previous target does not carry over.
+    fn choose_commit_target(
+        &mut self,
+        target: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.commit_submodule == target {
+            return;
+        }
+        self.commit_submodule = target;
+        self.amend = false;
+        self.summary
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.description
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.generating {
             return;
@@ -1049,7 +1071,8 @@ impl ChangesView {
         let Some(main_toplevel) = self.toplevel() else {
             return;
         };
-        let target = folder_in(&main_toplevel, self.active_target().as_deref());
+        let target_submodule = self.active_target();
+        let target = folder_in(&main_toplevel, target_submodule.as_deref());
         self.generating = true;
         self.error = None;
         cx.notify();
@@ -1060,14 +1083,16 @@ impl ChangesView {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.generating = false;
-                match result {
-                    Ok((summary, description)) => {
-                        this.summary
-                            .update(cx, |state, cx| state.set_value(summary, window, cx));
-                        this.description
-                            .update(cx, |state, cx| state.set_value(description, window, cx));
+                if this.active_target() == target_submodule {
+                    match result {
+                        Ok((summary, description)) => {
+                            this.summary
+                                .update(cx, |state, cx| state.set_value(summary, window, cx));
+                            this.description
+                                .update(cx, |state, cx| state.set_value(description, window, cx));
+                        }
+                        Err(error) => this.error = Some(error),
                     }
-                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
@@ -1910,11 +1935,10 @@ impl ChangesView {
                     let target = target.clone();
                     let checked = target == active;
                     menu = menu.item(PopupMenuItem::new(label.clone()).checked(checked).on_click(
-                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                             let target = target.clone();
                             let _ = weak.update(cx, |this, cx| {
-                                this.commit_submodule = target;
-                                cx.notify();
+                                this.choose_commit_target(target, window, cx);
                             });
                         },
                     ));
@@ -2867,6 +2891,29 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |view, _| view.active_target()), None);
+    }
+
+    #[gpui::test]
+    fn choosing_another_commit_target_clears_amend_and_message(cx: &mut gpui_kit::TestAppContext) {
+        let Some(repo) = SubmoduleWorktree::new() else {
+            return;
+        };
+        std::fs::write(repo.sub.join("file.rs"), "changed\n").unwrap();
+        let (view, cx) = repo.open(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.amend = true;
+                view.summary
+                    .update(cx, |state, cx| state.set_value("main message", window, cx));
+                view.description
+                    .update(cx, |state, cx| state.set_value("body", window, cx));
+                view.choose_commit_target(Some("libs/lib".into()), window, cx);
+                assert_eq!(view.commit_submodule.as_deref(), Some("libs/lib"));
+                assert!(!view.amend);
+                assert_eq!(view.summary.read(cx).value(), "");
+                assert_eq!(view.description.read(cx).value(), "");
+            });
+        });
     }
 
     #[gpui::test]
