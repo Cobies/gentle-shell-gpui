@@ -1927,6 +1927,7 @@ impl ChangesView {
                 .icon(Icon::new(IconName::Package))
                 .label(current_label)
                 .tooltip(language::text(cx, "files.changes.commit_target"))
+                .debug_selector(|| "changes-commit-target".into())
                 .dropdown_menu(menu)
         });
         let weak = cx.entity().downgrade();
