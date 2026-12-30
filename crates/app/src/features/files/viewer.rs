@@ -1983,8 +1983,18 @@ fn work_tree_diff_root(root: &Folder, abs: &Path) -> Folder {
     if root.is_remote() {
         return root.clone();
     }
-    let probe = abs.parent().unwrap_or(abs);
-    git::toplevel(&Folder::here(probe)).unwrap_or_else(|| root.clone())
+    // A deleted file's folder can be gone too: probe the nearest existing
+    // ancestor so a deletion inside a submodule still reads its own git. A
+    // directory is the submodule's gitlink row, read by the superproject.
+    let probe = if abs.is_dir() {
+        abs.parent()
+    } else {
+        abs.parent()
+            .and_then(|dir| dir.ancestors().find(|dir| dir.is_dir()))
+    };
+    probe
+        .and_then(|probe| git::toplevel(&Folder::here(probe)))
+        .unwrap_or_else(|| root.clone())
 }
 
 /// `path` relative to `root`, with `/` (all of it outside `root`): on
@@ -2990,6 +3000,10 @@ Binary files a/logo.png and b/logo.png differ
         assert!(same(resolved.path(), &top(superproject.path())));
         let resolved = work_tree_diff_root(&superproject, &superproject.join("main.rs"));
         assert!(same(resolved.path(), &top(superproject.path())));
+        // A file deleted with its folder still diffs in the submodule.
+        fs::rename(sub.join("src"), sub.join("gone")).unwrap();
+        let resolved = work_tree_diff_root(&superproject, &sub.join("src/a.rs"));
+        assert!(same(resolved.path(), &top(&sub)));
         fs::remove_dir_all(&dir).unwrap();
     }
 

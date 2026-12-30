@@ -387,6 +387,7 @@ impl ChangesView {
         if moved {
             // An error from the work tree shown before is not this one's.
             self.error = None;
+            self.commit_submodule = None;
             if self.visible {
                 self.refresh(cx);
             }
@@ -431,6 +432,17 @@ impl ChangesView {
             return;
         }
         let before = self.change_count();
+        if let Some(sub) = self.commit_submodule.clone() {
+            let still_changed = repo.as_ref().is_some_and(|repo| {
+                repo.tree
+                    .entries
+                    .iter()
+                    .any(|entry| entry.submodule.as_deref() == Some(sub.as_str()))
+            });
+            if !still_changed {
+                self.commit_submodule = None;
+            }
+        }
         self.repo = Some(repo);
         self.relayout();
         if self.change_count() != before {
@@ -935,6 +947,11 @@ impl ChangesView {
             .iter()
             .filter(|entry| entry.staged().is_some())
             .count();
+        if entries.is_empty() && target.is_none() && !tree.entries.is_empty() {
+            // The main repository is clean while submodules have changes: the
+            // box is missing staged files, not showing a clean tree.
+            return (tree.entries.len(), 0);
+        }
         (entries.len(), staged)
     }
 
@@ -1853,9 +1870,7 @@ impl ChangesView {
         let mut targets: BTreeSet<Option<String>> = BTreeSet::new();
         targets.insert(None);
         for entry in self.tree().into_iter().flat_map(|tree| tree.entries.iter()) {
-            if entry.staged().is_some()
-                && let Some(sub) = &entry.submodule
-            {
+            if let Some(sub) = &entry.submodule {
                 targets.insert(Some(sub.clone()));
             }
         }
@@ -2820,6 +2835,52 @@ mod tests {
             repo.git(&repo.sub, &["diff", "--cached", "--name-only"]),
             "file.rs\n"
         );
+    }
+
+    #[gpui::test]
+    fn commit_target_forgets_a_submodule_after_its_entries_go_clean(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let Some(repo) = SubmoduleWorktree::new() else {
+            return;
+        };
+        std::fs::write(repo.sub.join("file.rs"), "changed\n").unwrap();
+        repo.git(&repo.sub, &["add", "file.rs"]);
+        let (view, cx) = repo.open(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.commit_submodule = Some("libs/lib".into());
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.commit_as("submodule change", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.active_target()), None);
+        std::fs::write(repo.sub.join("file.rs"), "again\n").unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| view.refresh(cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.active_target()), None);
+    }
+
+    #[gpui::test]
+    fn commit_box_offers_a_dirty_submodule_as_a_target(cx: &mut gpui_kit::TestAppContext) {
+        let Some(repo) = SubmoduleWorktree::new() else {
+            return;
+        };
+        std::fs::write(repo.sub.join("file.rs"), "changed\n").unwrap();
+        let (view, cx) = repo.open(cx);
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert_eq!(view.read_with(cx, |view, _| view.active_target()), None);
+        assert_eq!(view.read_with(cx, |view, _| view.counts()), (1, 0));
+        assert!(cx.debug_bounds("changes-commit-target").is_some());
     }
 
     #[gpui::test]
