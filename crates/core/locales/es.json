@@ -1975,6 +1975,7 @@
   "files.changes.commit": "Confirmar",
   "files.changes.write_message_why": "Escribe el mensaje desde el diff preparado con Gentle Shell",
   "files.changes.amend_last": "Enmendar el último commit",
+  "files.changes.commit_target": "Confirmar en",
   "files.changes.file.one": "archivo",
   "files.changes.file.other": "archivos",
   "files.changes.nothing_staged": "Nada preparado",

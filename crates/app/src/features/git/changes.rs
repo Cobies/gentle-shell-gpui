@@ -2,14 +2,34 @@
 //! what acts on it (stage, unstage, discard, stash, commit, push), plus the
 //! last commit message and the staged diff.
 
+use gentle_core::git::refs::parse_submodules;
 use gentle_core::git::status::{EntryKind, StatusEntry, WorkTree, parse_status_v2};
 use gentle_core::git::truncate_diff;
 
 use super::{Folder, git, run};
 
 /// The work tree of the repository at `toplevel`, with each entry's staged
-/// and unstaged line counts; `None` outside one.
+/// and unstaged line counts and the dirty working trees of its submodules
+/// folded in; `None` outside one.
 pub fn work_tree(toplevel: &Folder) -> Option<WorkTree> {
+    let mut tree = work_tree_one(toplevel)?;
+    let subs = git(toplevel, &["submodule", "status"])
+        .map(|raw| parse_submodules(&raw))
+        .unwrap_or_default();
+    for sub in subs {
+        if sub.state == ' ' || sub.state == '+' {
+            let folder = toplevel.at(toplevel.join(&sub.path));
+            if let Some(subtree) = work_tree(&folder) {
+                tree.merge_submodule(&sub.path, sub.state, subtree);
+            }
+        }
+    }
+    Some(tree)
+}
+
+/// `work_tree` for the repository at `toplevel` alone, with each entry's
+/// staged and unstaged line counts; `None` outside one.
+fn work_tree_one(toplevel: &Folder) -> Option<WorkTree> {
     let mut tree = git(
         toplevel,
         &[
@@ -214,6 +234,170 @@ mod tests {
         std::fs::create_dir_all(dir.path()).unwrap();
         run(&dir, &["init", "-q", "-b", "main"]).unwrap();
         Some(dir)
+    }
+
+    struct SubmoduleRepo {
+        root: Folder,
+        superproject: Folder,
+        submodule: Folder,
+    }
+
+    impl SubmoduleRepo {
+        /// A superproject with one clean submodule at `libs/lib`, both with
+        /// local test identity and no commit signing. `None` without git.
+        fn new(test: &str) -> Option<Self> {
+            pi_rpc::command("git").arg("--version").output().ok()?;
+            let root = Folder::here(std::env::temp_dir().join(format!(
+                "gentle-git-submodule-{test}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )));
+            std::fs::create_dir_all(root.path()).unwrap();
+            let origin = root.join("origin");
+            std::fs::create_dir_all(&origin).unwrap();
+            let origin = Folder::here(origin);
+            let configure = |folder: &Folder| {
+                run(folder, &["init", "-q", "-b", "main"]).unwrap();
+                run(folder, &["config", "user.name", "Test"]).unwrap();
+                run(folder, &["config", "user.email", "test@example.com"]).unwrap();
+                run(folder, &["config", "commit.gpgsign", "false"]).unwrap();
+            };
+            configure(&origin);
+            std::fs::write(origin.join("file.rs"), "one\n").unwrap();
+            run(&origin, &["add", "file.rs"]).unwrap();
+            run(&origin, &["commit", "-q", "-m", "init"]).unwrap();
+
+            let super_path = root.join("super");
+            std::fs::create_dir_all(&super_path).unwrap();
+            let superproject = Folder::here(super_path);
+            configure(&superproject);
+            std::fs::write(superproject.join("main.rs"), "main\n").unwrap();
+            run(&superproject, &["add", "main.rs"]).unwrap();
+            run(&superproject, &["commit", "-q", "-m", "init"]).unwrap();
+            let origin_arg = origin.to_string_lossy().into_owned();
+            run(
+                &superproject,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    &origin_arg,
+                    "libs/lib",
+                ],
+            )
+            .unwrap();
+            let submodule = Folder::here(superproject.join("libs/lib"));
+            run(&submodule, &["config", "user.name", "Test"]).unwrap();
+            run(&submodule, &["config", "user.email", "test@example.com"]).unwrap();
+            run(&submodule, &["config", "commit.gpgsign", "false"]).unwrap();
+            run(&superproject, &["add", ".gitmodules", "libs/lib"]).unwrap();
+            run(&superproject, &["commit", "-q", "-m", "add submodule"]).unwrap();
+            Some(Self {
+                root,
+                superproject,
+                submodule,
+            })
+        }
+    }
+
+    impl Drop for SubmoduleRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.root.path());
+        }
+    }
+
+    #[test]
+    fn work_tree_lists_dirty_submodule_files_and_hides_the_gitlink() {
+        let Some(repo) = SubmoduleRepo::new("dirty") else {
+            return;
+        };
+        std::fs::write(repo.submodule.join("file.rs"), "changed\n").unwrap();
+        let tree = work_tree(&repo.superproject).unwrap();
+        let entries: Vec<_> = tree
+            .entries
+            .iter()
+            .map(|e| {
+                (
+                    e.path.as_str(),
+                    e.submodule.as_deref(),
+                    e.staged(),
+                    e.unstaged(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            vec![("libs/lib/file.rs", Some("libs/lib"), None, Some('M'))]
+        );
+    }
+
+    #[test]
+    fn work_tree_lists_the_gitlink_row_when_the_submodule_pointer_moved() {
+        let Some(repo) = SubmoduleRepo::new("moved") else {
+            return;
+        };
+        std::fs::write(repo.submodule.join("file.rs"), "two\n").unwrap();
+        run(&repo.submodule, &["commit", "-q", "-am", "bump"]).unwrap();
+        let tree = work_tree(&repo.superproject).unwrap();
+        let entries: Vec<_> = tree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.submodule.as_deref(), e.unstaged()))
+            .collect();
+        assert_eq!(entries, vec![("libs/lib", None, Some('M'))]);
+    }
+
+    #[test]
+    fn work_tree_lists_both_the_moved_gitlink_and_dirty_submodule_files() {
+        let Some(repo) = SubmoduleRepo::new("both") else {
+            return;
+        };
+        std::fs::write(repo.submodule.join("file.rs"), "two\n").unwrap();
+        run(&repo.submodule, &["commit", "-q", "-am", "bump"]).unwrap();
+        std::fs::write(repo.submodule.join("file.rs"), "dirty\n").unwrap();
+        let tree = work_tree(&repo.superproject).unwrap();
+        let entries: Vec<_> = tree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.submodule.as_deref()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![("libs/lib", None), ("libs/lib/file.rs", Some("libs/lib")),]
+        );
+    }
+
+    #[test]
+    fn submodule_actions_stage_unstage_and_discard_in_the_submodule() {
+        let Some(repo) = SubmoduleRepo::new("actions") else {
+            return;
+        };
+        std::fs::write(repo.submodule.join("file.rs"), "changed\n").unwrap();
+        stage(&repo.submodule, &["file.rs".to_string()]).unwrap();
+        let sides = |tree: &WorkTree| {
+            let entry = tree
+                .entries
+                .iter()
+                .find(|e| e.path == "libs/lib/file.rs")
+                .unwrap();
+            (entry.submodule.clone(), entry.staged(), entry.unstaged())
+        };
+        let tree = work_tree(&repo.superproject).unwrap();
+        assert_eq!(sides(&tree), (Some("libs/lib".into()), Some('M'), None));
+        unstage(&repo.submodule, &["file.rs".to_string()]).unwrap();
+        let tree = work_tree(&repo.superproject).unwrap();
+        assert_eq!(sides(&tree), (Some("libs/lib".into()), None, Some('M')));
+        let sub_entry = work_tree(&repo.submodule).unwrap().entries.remove(0);
+        discard(&repo.submodule, &sub_entry, false).unwrap();
+        assert!(work_tree(&repo.superproject).unwrap().entries.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(repo.submodule.join("file.rs")).unwrap(),
+            "one\n"
+        );
     }
 
     /// The clean Changes view offers the stashes only while some exist.

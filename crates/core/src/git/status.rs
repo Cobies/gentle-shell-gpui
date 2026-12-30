@@ -103,6 +103,36 @@ impl WorkTree {
             entry.unstaged_lines = counts(&unstaged, &entry.path);
         }
     }
+
+    /// Fold a submodule's own working tree into this one. `path` is the
+    /// submodule's path relative to this repository's top level and `state`
+    /// its `git submodule status` state char.
+    ///
+    /// The superproject's gitlink row is kept when the checked-out commit
+    /// moved (`'+'`), when the superproject staged its own change to the
+    /// gitlink, or when nothing changed inside: a submodule that is merely
+    /// dirty has a gitlink row git refuses to stage, so the content entries
+    /// take its place.
+    pub fn merge_submodule(&mut self, path: &str, state: char, tree: WorkTree) {
+        let link_staged = self.entries.iter().any(|entry| {
+            entry.submodule.is_none() && entry.path == path && entry.staged().is_some()
+        });
+        if state != '+' && !link_staged && !tree.entries.is_empty() {
+            self.entries
+                .retain(|entry| !(entry.path == path && entry.submodule.is_none()));
+        }
+        for mut entry in tree.entries {
+            entry.path = format!("{path}/{}", entry.path);
+            if let Some(orig) = &mut entry.orig {
+                *orig = format!("{path}/{orig}");
+            }
+            entry.submodule = Some(match entry.submodule {
+                Some(inner) => format!("{path}/{inner}"),
+                None => path.to_string(),
+            });
+            self.entries.push(entry);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -130,6 +160,11 @@ pub struct StatusEntry {
     pub path: String,
     /// The source of a staged rename or copy.
     pub orig: Option<String>,
+    /// Set when the entry lives inside a git submodule: that submodule's path
+    /// relative to the superproject's top level. `path` stays relative to the
+    /// superproject too. `None` for entries of the repository itself,
+    /// including its own gitlink row for a submodule.
+    pub submodule: Option<String>,
     /// Porcelain `X` (index) and `Y` (worktree) codes; `.` is unchanged.
     pub index: char,
     pub worktree: char,
@@ -253,6 +288,7 @@ pub fn parse_status_v2(raw: &str) -> WorkTree {
                 tree.entries.push(StatusEntry {
                     path: rest.to_string(),
                     orig: None,
+                    submodule: None,
                     index: '?',
                     worktree: '?',
                     kind: EntryKind::Untracked,
@@ -275,6 +311,7 @@ pub fn parse_status_v2(raw: &str) -> WorkTree {
         tree.entries.push(StatusEntry {
             path: path.to_string(),
             orig,
+            submodule: None,
             index,
             worktree,
             kind,
@@ -486,5 +523,124 @@ mod tests {
         assert_eq!(tree.branch.head.as_deref(), Some("feature/x"));
         assert_eq!(tree.branch.upstream, None);
         assert_eq!((tree.branch.ahead, tree.branch.behind), (0, 0));
+    }
+
+    #[test]
+    fn merge_submodule_prefixes_paths_orig_and_submodule() {
+        let mut supertree = parse_status_v2(concat!(
+            "1 .M S... 100644 100644 100644 aaaa bbbb libs/lib\0",
+            "1 M. N... 100644 100644 100644 aaaa bbbb main.rs\0",
+        ));
+        let mut sub = parse_status_v2(concat!(
+            "2 R. N... 100644 100644 100644 aaaa aaaa R90 src/new.rs\0src/old.rs\0",
+            "? notes.md\0",
+        ));
+        sub.entries
+            .iter_mut()
+            .for_each(|entry| entry.submodule = Some("inner".into()));
+        supertree.merge_submodule("libs/lib", '+', sub);
+        let entries: Vec<_> = supertree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.orig.as_deref(), e.submodule.as_deref()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                ("libs/lib", None, None),
+                ("main.rs", None, None),
+                (
+                    "libs/lib/src/new.rs",
+                    Some("libs/lib/src/old.rs"),
+                    Some("libs/lib/inner")
+                ),
+                ("libs/lib/notes.md", None, Some("libs/lib/inner")),
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_submodule_hides_the_dirty_only_gitlink_row() {
+        let mut supertree = parse_status_v2(concat!(
+            "1 .M S... 100644 100644 100644 aaaa bbbb libs/lib\0",
+            "1 .M N... 100644 100644 100644 aaaa bbbb main.rs\0",
+        ));
+        let sub = parse_status_v2("1 .M N... 100644 100644 100644 aaaa bbbb src/a.rs\0");
+        supertree.merge_submodule("libs/lib", ' ', sub);
+        let entries: Vec<_> = supertree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.submodule.as_deref()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![("main.rs", None), ("libs/lib/src/a.rs", Some("libs/lib")),]
+        );
+    }
+
+    #[test]
+    fn merge_submodule_keeps_a_staged_gitlink_row_when_the_submodule_is_dirty() {
+        let mut supertree = parse_status_v2("1 M. S... 100644 100644 100644 aaaa bbbb libs/lib\0");
+        let sub = parse_status_v2("1 .M N... 100644 100644 100644 aaaa bbbb src/a.rs\0");
+        supertree.merge_submodule("libs/lib", ' ', sub);
+        let entries: Vec<_> = supertree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.submodule.as_deref(), e.staged()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                ("libs/lib", None, Some('M')),
+                ("libs/lib/src/a.rs", Some("libs/lib"), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_submodule_keeps_the_gitlink_row_when_the_pointer_moved() {
+        let mut supertree = parse_status_v2("1 .M S... 100644 100644 100644 aaaa bbbb libs/lib\0");
+        let sub = parse_status_v2("1 .M N... 100644 100644 100644 aaaa bbbb src/a.rs\0");
+        supertree.merge_submodule("libs/lib", '+', sub);
+        let entries: Vec<_> = supertree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.submodule.as_deref()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![("libs/lib", None), ("libs/lib/src/a.rs", Some("libs/lib")),]
+        );
+    }
+
+    #[test]
+    fn merge_submodule_nests_outer_inner_paths() {
+        let mut supertree =
+            parse_status_v2("1 .M S... 100644 100644 100644 aaaa bbbb libs/outer\0");
+        let mut outer = parse_status_v2("1 .M S... 100644 100644 100644 aaaa bbbb inner\0");
+        let inner = parse_status_v2("1 .M N... 100644 100644 100644 aaaa bbbb src/a.rs\0");
+        outer.merge_submodule("inner", ' ', inner);
+        supertree.merge_submodule("libs/outer", ' ', outer);
+        let entries: Vec<_> = supertree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.submodule.as_deref()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![("libs/outer/inner/src/a.rs", Some("libs/outer/inner"))]
+        );
+    }
+
+    #[test]
+    fn merge_submodule_keeps_the_gitlink_row_for_an_empty_subtree() {
+        let mut supertree = parse_status_v2("1 .M S... 100644 100644 100644 aaaa bbbb libs/lib\0");
+        supertree.merge_submodule("libs/lib", ' ', WorkTree::default());
+        let entries: Vec<_> = supertree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.submodule.as_deref()))
+            .collect();
+        assert_eq!(entries, vec![("libs/lib", None)]);
     }
 }

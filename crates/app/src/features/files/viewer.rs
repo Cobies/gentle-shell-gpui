@@ -621,7 +621,12 @@ impl FileView {
                         Some((hash, parent)) => {
                             load_commit_patch(&root, &abs, &rel, &hash, parent.as_deref(), asked)
                         }
-                        None => load_patch(&root, &abs, &rel, asked),
+                        None if root.is_remote() => load_patch(&root, &abs, &rel, asked),
+                        None => {
+                            let root = work_tree_diff_root(&root, &abs);
+                            let rel = relative_text(&root, &abs);
+                            load_patch(&root, &abs, &rel, asked)
+                        }
                     }?;
                     Ok((parse_patch(&patch)?, patch.len() as u64))
                 })
@@ -1971,6 +1976,17 @@ fn text_of(bytes: Vec<u8>) -> Result<(String, u64), Notice> {
         .map_err(|_| binary())
 }
 
+/// Where a local work-tree diff of `abs` reads: the submodule's own git for
+/// entries inside one, the superproject's for the submodule directory
+/// itself (the gitlink row), else `root`.
+fn work_tree_diff_root(root: &Folder, abs: &Path) -> Folder {
+    if root.is_remote() {
+        return root.clone();
+    }
+    let probe = abs.parent().unwrap_or(abs);
+    git::toplevel(&Folder::here(probe)).unwrap_or_else(|| root.clone())
+}
+
 /// `path` relative to `root`, with `/` (all of it outside `root`): on
 /// another machine, as a path there reads, where a `\` is part of a name.
 fn relative_text(root: &Folder, path: &Path) -> String {
@@ -2618,6 +2634,7 @@ mod tests {
         EmbeddedImages, Outside, Rope, atomic_write, data_image, has_scheme, is_markdown,
         local_target, looks_binary, offline_image, outside_write, parse_patch, percent_decode,
         read_text, rope_lines, save_rope, scroll_share, status_key, untracked_patch,
+        work_tree_diff_root,
     };
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -2912,6 +2929,68 @@ Binary files a/logo.png and b/logo.png differ
         assert!(data_image("data:text/plain;base64,aGVsbG8=").is_none());
         assert!(data_image("data:image/png;base64,not*base64").is_none());
         assert!(data_image("https://example.com/logo.png").is_none());
+    }
+
+    #[test]
+    fn work_tree_diff_root_reads_submodule_files_in_the_submodule() {
+        use crate::features::git::{self, Folder};
+
+        if pi_rpc::command("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = temp_dir("submodule-diff-root");
+        let git = |folder: &Folder, args: &[&str]| git::run(folder, args).unwrap();
+        let configure = |folder: &Folder| {
+            git(folder, &["init", "-q", "-b", "main"]);
+            git(folder, &["config", "user.name", "Test"]);
+            git(folder, &["config", "user.email", "test@example.com"]);
+            git(folder, &["config", "commit.gpgsign", "false"]);
+        };
+        let origin = Folder::here(dir.join("origin"));
+        fs::create_dir_all(origin.join("src")).unwrap();
+        configure(&origin);
+        fs::write(origin.join("src/a.rs"), "fn main() {}\n").unwrap();
+        git(&origin, &["add", "src/a.rs"]);
+        git(&origin, &["commit", "-q", "-m", "init"]);
+
+        let superproject = Folder::here(dir.join("super"));
+        fs::create_dir_all(superproject.path()).unwrap();
+        configure(&superproject);
+        fs::write(superproject.join("main.rs"), "fn main() {}\n").unwrap();
+        git(&superproject, &["add", "main.rs"]);
+        git(&superproject, &["commit", "-q", "-m", "init"]);
+        let origin = origin.to_string_lossy().into_owned();
+        git(
+            &superproject,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                &origin,
+                "libs/lib",
+            ],
+        );
+        git(&superproject, &["add", ".gitmodules", "libs/lib"]);
+        git(&superproject, &["commit", "-q", "-m", "add submodule"]);
+
+        let sub = superproject.join("libs/lib");
+        let top = |path: &std::path::Path| {
+            git::toplevel(&Folder::here(path))
+                .unwrap()
+                .path()
+                .to_path_buf()
+        };
+        let same = |a: &std::path::Path, b: &std::path::Path| {
+            fs::canonicalize(a).unwrap() == fs::canonicalize(b).unwrap()
+        };
+        let resolved = work_tree_diff_root(&superproject, &sub.join("src/a.rs"));
+        assert!(same(resolved.path(), &top(&sub)));
+        let resolved = work_tree_diff_root(&superproject, &sub);
+        assert!(same(resolved.path(), &top(superproject.path())));
+        let resolved = work_tree_diff_root(&superproject, &superproject.join("main.rs"));
+        assert!(same(resolved.path(), &top(superproject.path())));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

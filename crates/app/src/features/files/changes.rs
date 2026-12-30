@@ -7,7 +7,7 @@
 
 use crate::shared::button::ActionButton;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
@@ -114,6 +114,37 @@ impl Repo {
     }
 }
 
+type GitJob = Box<dyn FnOnce(&Folder) -> Result<(), String> + Send + 'static>;
+
+/// The repository folder an entry of `toplevel` lives in: the submodule's
+/// own folder when `submodule` is set, else `toplevel`.
+fn folder_in(toplevel: &Folder, submodule: Option<&str>) -> Folder {
+    match submodule {
+        Some(path) => toplevel.at(toplevel.join(path)),
+        None => toplevel.clone(),
+    }
+}
+
+/// Path relative to the repository the entry lives in.
+fn local_path(entry: &StatusEntry, path: &str) -> String {
+    match entry.submodule.as_deref() {
+        Some(sub) => path
+            .strip_prefix(sub)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(path)
+            .to_string(),
+        None => path.to_string(),
+    }
+}
+
+/// The entry with path/orig relative to its own repository (for git::discard).
+fn local_entry(entry: &StatusEntry) -> StatusEntry {
+    let mut local = entry.clone();
+    local.path = local_path(entry, &entry.path);
+    local.orig = entry.orig.as_deref().map(|orig| local_path(entry, orig));
+    local
+}
+
 /// One row of the virtualized list; every kind is [`ROW_HEIGHT`] tall.
 enum Line {
     Header {
@@ -168,6 +199,9 @@ pub struct ChangesView {
     description: Entity<TextareaState>,
     stash_message: Entity<InputState>,
     amend: bool,
+    /// Which repository the commit box targets: `None` for the main
+    /// repository, `Some(path)` for a submodule.
+    commit_submodule: Option<String>,
     generating: bool,
     /// What a running commit/push is doing, for the status line: a text key.
     busy: Option<&'static str>,
@@ -243,6 +277,7 @@ impl ChangesView {
             description,
             stash_message,
             amend: false,
+            commit_submodule: None,
             generating: false,
             busy: None,
             error: None,
@@ -539,10 +574,19 @@ impl ChangesView {
     /// failure shows git's message under the commit box.
     fn git_op(
         &mut self,
+        submodule: Option<String>,
         job: impl FnOnce(&Folder) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(toplevel) = self.toplevel() else {
+        self.git_ops(vec![(submodule, Box::new(job))], cx);
+    }
+
+    /// Run git operations in the background, each in its own repository
+    /// (the superproject or a submodule), stopping at the first error; then
+    /// re-read the main work tree. A failure shows git's message under the
+    /// commit box.
+    fn git_ops(&mut self, jobs: Vec<(Option<String>, GitJob)>, cx: &mut Context<Self>) {
+        let Some(main_toplevel) = self.toplevel() else {
             return;
         };
         let root = self.root.clone();
@@ -550,8 +594,15 @@ impl ChangesView {
             let (result, tree) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = job(&toplevel);
-                    let tree = Repo::read(&root, toplevel);
+                    let mut result: Result<(), String> = Ok(());
+                    for (submodule, job) in jobs {
+                        let folder = folder_in(&main_toplevel, submodule.as_deref());
+                        result = job(&folder);
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                    let tree = Repo::read(&root, main_toplevel);
                     (result, tree)
                 })
                 .await;
@@ -565,14 +616,15 @@ impl ChangesView {
     }
 
     fn toggle(&mut self, entry: &StatusEntry, group: ChangeGroup, cx: &mut Context<Self>) {
-        let mut paths = vec![entry.path.clone()];
+        let mut paths = vec![local_path(entry, &entry.path)];
         // Unstaging a rename has to bring its source back to the index too.
-        paths.extend(entry.orig.clone());
+        paths.extend(entry.orig.as_deref().map(|orig| local_path(entry, orig)));
+        let submodule = entry.submodule.clone();
         match group {
             ChangeGroup::Unstaged | ChangeGroup::Untracked => {
-                self.git_op(move |top| git::stage(top, &paths), cx)
+                self.git_op(submodule, move |top| git::stage(top, &paths), cx)
             }
-            ChangeGroup::Staged => self.git_op(move |top| git::unstage(top, &paths), cx),
+            ChangeGroup::Staged => self.git_op(submodule, move |top| git::unstage(top, &paths), cx),
         }
     }
 
@@ -587,10 +639,24 @@ impl ChangesView {
     ) {
         self.click_entry(path, group, cx);
         if let Some(root) = self.toplevel().filter(|top| top.is_remote()) {
-            let open = crate::features::remote::OpenDiff {
-                root,
-                path: path.to_string(),
-                commit: None,
+            let entry = self
+                .tree()
+                .and_then(|tree| tree.entries.iter().find(|entry| entry.path == path))
+                .cloned();
+            let open = match entry {
+                Some(entry) if entry.submodule.is_some() => {
+                    let sub = entry.submodule.as_deref().unwrap_or_default();
+                    crate::features::remote::OpenDiff {
+                        root: root.at(root.join(sub)),
+                        path: local_path(&entry, path),
+                        commit: None,
+                    }
+                }
+                _ => crate::features::remote::OpenDiff {
+                    root,
+                    path: path.to_string(),
+                    commit: None,
+                },
             };
             window.dispatch_action(Box::new(open), cx);
         }
@@ -794,7 +860,9 @@ impl ChangesView {
                     let entry = entry.clone();
                     let staged = group == ChangeGroup::Staged;
                     let _ = this.update(cx, |this, cx| {
-                        this.git_op(move |top| git::discard(top, &entry, staged), cx)
+                        let local = local_entry(&entry);
+                        let submodule = entry.submodule.clone();
+                        this.git_op(submodule, move |top| git::discard(top, &local, staged), cx)
                     });
                     true
                 })
@@ -828,7 +896,7 @@ impl ChangesView {
                 .on_ok(move |_, _, cx| {
                     let message = message.read(cx).value().to_string();
                     let _ = this.update(cx, |this, cx| {
-                        this.git_op(move |top| git::stash_push(top, &message), cx)
+                        this.git_op(None, move |top| git::stash_push(top, &message), cx)
                     });
                     true
                 })
@@ -841,12 +909,33 @@ impl ChangesView {
         self.summary.read(cx).value().trim().to_string()
     }
 
-    /// Changed files and those with staged changes.
-    fn counts(&self) -> (usize, usize) {
-        self.tree().map_or((0, 0), |tree| {
-            let staged = tree.entries.iter().filter(|e| e.staged().is_some());
-            (tree.entries.len(), staged.count())
+    /// The submodule the commit box targets while it still has entries.
+    fn active_target(&self) -> Option<String> {
+        self.commit_submodule.clone().filter(|sub| {
+            self.tree().is_some_and(|tree| {
+                tree.entries
+                    .iter()
+                    .any(|entry| entry.submodule.as_deref() == Some(sub.as_str()))
+            })
         })
+    }
+
+    /// Changed files and those with staged changes in the commit target.
+    fn counts(&self) -> (usize, usize) {
+        let target = self.active_target();
+        let Some(tree) = self.tree() else {
+            return (0, 0);
+        };
+        let entries: Vec<&StatusEntry> = tree
+            .entries
+            .iter()
+            .filter(|entry| entry.submodule == target)
+            .collect();
+        let staged = entries
+            .iter()
+            .filter(|entry| entry.staged().is_some())
+            .count();
+        (entries.len(), staged)
     }
 
     fn commit_button(&self, cx: &App) -> CommitButton {
@@ -869,7 +958,7 @@ impl ChangesView {
         if self.busy.is_some() {
             return;
         }
-        let Some(toplevel) = self.toplevel() else {
+        let Some(main_toplevel) = self.toplevel() else {
             return;
         };
         let summary = self.summary_text(cx);
@@ -881,6 +970,7 @@ impl ChangesView {
         let description = self.description.read(cx).value().to_string();
         let amend = self.amend;
         let root = self.root.clone();
+        let target = folder_in(&main_toplevel, self.active_target().as_deref());
         self.busy = Some(if push {
             "files.changes.committing_push"
         } else {
@@ -889,22 +979,22 @@ impl ChangesView {
         let push_failed = language::text(cx, "files.changes.push_failed");
         self.error = None;
         cx.notify();
-        let ran = toplevel.clone();
+        let ran = target.clone();
         self._commit = cx.spawn_in(window, async move |this, cx| {
             let (committed, result, tree) = cx
                 .background_executor()
                 .spawn(async move {
                     let mut committed = false;
                     let result =
-                        git::commit(&toplevel, &summary, &description, amend).and_then(|()| {
+                        git::commit(&target, &summary, &description, amend).and_then(|()| {
                             committed = true;
                             if push {
-                                git::push(&toplevel).map_err(|e| format!("{push_failed} {e}"))
+                                git::push(&target).map_err(|e| format!("{push_failed} {e}"))
                             } else {
                                 Ok(())
                             }
                         });
-                    let tree = Repo::read(&root, toplevel);
+                    let tree = Repo::read(&root, main_toplevel);
                     (committed, result, tree)
                 })
                 .await;
@@ -939,16 +1029,17 @@ impl ChangesView {
         if self.generating {
             return;
         }
-        let Some(toplevel) = self.toplevel() else {
+        let Some(main_toplevel) = self.toplevel() else {
             return;
         };
+        let target = folder_in(&main_toplevel, self.active_target().as_deref());
         self.generating = true;
         self.error = None;
         cx.notify();
         self._generate = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { generate_message(&toplevel) })
+                .spawn(async move { generate_message(&target) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.generating = false;
@@ -972,13 +1063,17 @@ impl ChangesView {
         cx.notify();
         let empty =
             self.summary_text(cx).is_empty() && self.description.read(cx).value().trim().is_empty();
-        let Some(toplevel) = self.toplevel().filter(|_| self.amend && empty) else {
+        if !(self.amend && empty) {
+            return;
+        }
+        let Some(main_toplevel) = self.toplevel() else {
             return;
         };
+        let target = folder_in(&main_toplevel, self.active_target().as_deref());
         cx.spawn_in(window, async move |this, cx| {
             let message = cx
                 .background_executor()
-                .spawn(async move { git::last_commit_message(&toplevel) })
+                .spawn(async move { git::last_commit_message(&target) })
                 .await;
             let Some((summary, description)) = message else {
                 return;
@@ -1172,23 +1267,62 @@ impl ChangesView {
             .into_any_element()
     }
 
-    /// Stage every file of `group`, or unstage every staged one.
+    /// Stage every file of `group`, or unstage every staged one, in each
+    /// repository involved (the main repository and its submodules).
     fn stage_group(&mut self, group: ChangeGroup, cx: &mut Context<Self>) {
-        match group {
-            ChangeGroup::Staged => self.git_op(git::unstage_all, cx),
-            ChangeGroup::Unstaged => self.git_op(git::stage_tracked, cx),
-            ChangeGroup::Untracked => {
-                let paths: Vec<String> = self.tree().map_or_else(Vec::new, |tree| {
-                    tree.entries
+        let jobs: Vec<(Option<String>, GitJob)> = {
+            let Some(tree) = self.tree() else {
+                return;
+            };
+            match group {
+                ChangeGroup::Staged => tree
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.staged().is_some())
+                    .map(|entry| entry.submodule.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(|target| {
+                        let job: GitJob = Box::new(git::unstage_all);
+                        (target, job)
+                    })
+                    .collect(),
+                ChangeGroup::Unstaged => tree
+                    .entries
+                    .iter()
+                    .filter(|entry| ChangeGroup::Unstaged.badge(entry).is_some())
+                    .map(|entry| entry.submodule.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(|target| {
+                        let job: GitJob = Box::new(git::stage_tracked);
+                        (target, job)
+                    })
+                    .collect(),
+                ChangeGroup::Untracked => {
+                    let mut by_target: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+                    for entry in tree
+                        .entries
                         .iter()
-                        .filter(|e| e.kind == EntryKind::Untracked)
-                        .map(|e| e.path.clone())
+                        .filter(|entry| entry.kind == EntryKind::Untracked)
+                    {
+                        by_target
+                            .entry(entry.submodule.clone())
+                            .or_default()
+                            .push(local_path(entry, &entry.path));
+                    }
+                    by_target
+                        .into_iter()
+                        .map(|(target, paths)| {
+                            let job: GitJob = Box::new(move |top| git::stage(top, &paths));
+                            (target, job)
+                        })
                         .collect()
-                });
-                if !paths.is_empty() {
-                    self.git_op(move |top| git::stage(top, &paths), cx);
                 }
             }
+        };
+        if !jobs.is_empty() {
+            self.git_ops(jobs, cx);
         }
     }
 
@@ -1715,6 +1849,71 @@ impl ChangesView {
             CommitButton::NothingStaged => language::text(cx, "files.changes.nothing_staged_why"),
             CommitButton::NothingToCommit => language::text(cx, "files.changes.clean"),
         };
+        let active = self.active_target();
+        let mut targets: BTreeSet<Option<String>> = BTreeSet::new();
+        targets.insert(None);
+        for entry in self.tree().into_iter().flat_map(|tree| tree.entries.iter()) {
+            if entry.staged().is_some()
+                && let Some(sub) = &entry.submodule
+            {
+                targets.insert(Some(sub.clone()));
+            }
+        }
+        if let Some(active) = &active {
+            targets.insert(Some(active.clone()));
+        }
+        let show_target = targets.len() > 1;
+        let target_selector = show_target.then(|| {
+            let main_label: SharedString = self
+                .toplevel()
+                .and_then(|top| {
+                    top.path()
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default()
+                .into();
+            let current_label: SharedString = match &active {
+                Some(path) => path.clone().into(),
+                None => main_label.clone(),
+            };
+            let choices: Vec<(Option<String>, SharedString)> = targets
+                .into_iter()
+                .map(|target| {
+                    let label = match &target {
+                        Some(path) => SharedString::from(path.clone()),
+                        None => main_label.clone(),
+                    };
+                    (target, label)
+                })
+                .collect();
+            let weak = cx.entity().downgrade();
+            let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                let mut menu = menu;
+                for (target, label) in choices.iter() {
+                    let weak = weak.clone();
+                    let target = target.clone();
+                    let checked = target == active;
+                    menu = menu.item(PopupMenuItem::new(label.clone()).checked(checked).on_click(
+                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            let target = target.clone();
+                            let _ = weak.update(cx, |this, cx| {
+                                this.commit_submodule = target;
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                menu
+            };
+            ActionButton::new("changes-commit-target")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Package))
+                .label(current_label)
+                .tooltip(language::text(cx, "files.changes.commit_target"))
+                .dropdown_menu(menu)
+        });
         let weak = cx.entity().downgrade();
         let amend = self.amend;
         let menu = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
@@ -1807,6 +2006,7 @@ impl ChangesView {
             .mb_1p5()
             .gap_1p5()
             .capture_key_down(cx.listener(Self::on_commit_key))
+            .children(target_selector)
             .child(
                 v_flex()
                     .w_full()
@@ -2467,6 +2667,201 @@ mod tests {
             Some(("fix: handle detached HEAD".into(), String::new()))
         );
         assert_eq!(parse_commit_message("\n```\n```\n"), None);
+    }
+
+    struct SubmoduleWorktree {
+        folder: Folder,
+        sub: Folder,
+        _dir: crate::TestDir,
+    }
+
+    impl SubmoduleWorktree {
+        /// A superproject with one clean submodule at `libs/lib` and a
+        /// tracked `main.rs`; both repositories have local test identity.
+        fn new() -> Option<Self> {
+            pi_rpc::command("git").arg("--version").output().ok()?;
+            let dir = crate::TestDir::new();
+            let git = |folder: &Folder, args: &[&str]| super::git::run(folder, args).unwrap();
+            let configure = |folder: &Folder| {
+                git(folder, &["init", "-q", "-b", "main"]);
+                git(folder, &["config", "user.name", "Test"]);
+                git(folder, &["config", "user.email", "test@example.com"]);
+                git(folder, &["config", "commit.gpgsign", "false"]);
+            };
+            let origin = Folder::here(dir.0.join("origin"));
+            std::fs::create_dir_all(origin.path()).unwrap();
+            configure(&origin);
+            std::fs::write(origin.join("file.rs"), "one\n").unwrap();
+            git(&origin, &["add", "file.rs"]);
+            git(&origin, &["commit", "-q", "-m", "init"]);
+
+            let folder = Folder::here(dir.0.join("super"));
+            std::fs::create_dir_all(folder.path()).unwrap();
+            configure(&folder);
+            std::fs::write(folder.join("main.rs"), "main\n").unwrap();
+            git(&folder, &["add", "main.rs"]);
+            git(&folder, &["commit", "-q", "-m", "init"]);
+            let origin = origin.to_string_lossy().into_owned();
+            git(
+                &folder,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    &origin,
+                    "libs/lib",
+                ],
+            );
+            let sub = Folder::here(folder.join("libs/lib"));
+            git(&sub, &["config", "user.name", "Test"]);
+            git(&sub, &["config", "user.email", "test@example.com"]);
+            git(&sub, &["config", "commit.gpgsign", "false"]);
+            git(&folder, &["add", ".gitmodules", "libs/lib"]);
+            git(&folder, &["commit", "-q", "-m", "add submodule"]);
+            Some(Self {
+                folder,
+                sub,
+                _dir: dir,
+            })
+        }
+
+        fn git(&self, folder: &Folder, args: &[&str]) -> String {
+            super::git::run(folder, args).unwrap()
+        }
+
+        fn open<'a>(
+            &self,
+            cx: &'a mut gpui_kit::TestAppContext,
+        ) -> (
+            gpui_kit::Entity<ChangesView>,
+            &'a mut gpui_kit::VisualTestContext,
+        ) {
+            cx.update(gpui_kit::init);
+            let root = self.folder.path().to_path_buf();
+            let (view, cx) = cx.add_window_view(|window, cx| ChangesView::new(root, window, cx));
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.show_worktree(self.folder.clone(), false, cx)
+                });
+            });
+            cx.run_until_parked();
+            (view, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn changes_git_report_submodule_rows_open_and_stage_in_the_submodule(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::Modifiers;
+
+        let Some(repo) = SubmoduleWorktree::new() else {
+            return;
+        };
+        std::fs::write(repo.sub.join("file.rs"), "changed\n").unwrap();
+        let (view, cx) = repo.open(cx);
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &super::ChangesEvent, _| {
+                if let super::ChangesEvent::OpenDiff(path) = event {
+                    seen.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+        });
+        let click = |cx: &mut gpui_kit::VisualTestContext, selector| {
+            let at = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        assert!(cx.debug_bounds("change-Unstaged-libs/lib").is_none());
+        click(cx, "change-Unstaged-libs/lib/file.rs");
+        assert_eq!(*opened.borrow(), [repo.folder.join("libs/lib/file.rs")]);
+        click(cx, "change-Unstaged-libs/lib/file.rs-toggle");
+        assert_eq!(
+            repo.git(&repo.folder, &["diff", "--cached", "--name-only"]),
+            ""
+        );
+        assert_eq!(
+            repo.git(&repo.sub, &["diff", "--cached", "--name-only"]),
+            "file.rs\n"
+        );
+        assert!(cx.debug_bounds("change-Staged-libs/lib/file.rs").is_some());
+        assert!(
+            cx.debug_bounds("change-Unstaged-libs/lib/file.rs")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn changes_git_report_stage_all_stages_main_and_submodule_edits(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let Some(repo) = SubmoduleWorktree::new() else {
+            return;
+        };
+        std::fs::write(repo.folder.join("main.rs"), "edited\n").unwrap();
+        std::fs::write(repo.sub.join("file.rs"), "changed\n").unwrap();
+        let (view, cx) = repo.open(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.stage_group(crate::features::git::ChangeGroup::Unstaged, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            repo.git(&repo.folder, &["diff", "--cached", "--name-only"]),
+            "main.rs\n"
+        );
+        assert_eq!(
+            repo.git(&repo.sub, &["diff", "--cached", "--name-only"]),
+            "file.rs\n"
+        );
+    }
+
+    #[gpui::test]
+    fn changes_git_report_commits_in_the_selected_submodule(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::Modifiers;
+
+        let Some(repo) = SubmoduleWorktree::new() else {
+            return;
+        };
+        let super_head = repo.git(&repo.folder, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.sub.join("file.rs"), "changed\n").unwrap();
+        let (view, cx) = repo.open(cx);
+        let row = cx
+            .debug_bounds("change-Unstaged-libs/lib/file.rs")
+            .unwrap()
+            .center();
+        cx.simulate_click(row, Modifiers::none());
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds("change-Unstaged-libs/lib/file.rs-toggle")
+            .unwrap()
+            .center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.commit_submodule = Some("libs/lib".into());
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.commit_as("submodule change", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            repo.git(&repo.sub, &["log", "-1", "--format=%s"]).trim(),
+            "submodule change"
+        );
+        assert_eq!(repo.git(&repo.folder, &["rev-parse", "HEAD"]), super_head);
+        assert!(cx.debug_bounds("change-Unstaged-libs/lib").is_some());
     }
 
     struct ChangesWorktree {
